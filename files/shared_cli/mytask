@@ -21,7 +21,7 @@ from unittest import mock
 
 Task = dict[str, object]
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 CLIENT = "claude"
 CODEX_THREAD: ContextVar[str | None] = ContextVar("codex_thread", default=None)
 DEFAULT_PROTOCOL_VERSION = "2025-11-25"
@@ -46,6 +46,7 @@ EMOJI = {
     "skipped": "⏭️",
 }
 TASK_ID = re.compile(r"^[0-9]+(?:-[0-9]+)*$")
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 TOOLS = [
     {
@@ -88,10 +89,48 @@ def _now() -> datetime:
     return datetime.now()
 
 
+def _proc_stat(pid: int) -> list[str] | None:
+    """Return /proc/<pid>/stat fields from state onward (index 1 = ppid, 19 = starttime)."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    fields = text.rpartition(")")[2].split()
+    return fields if len(fields) > 19 else None
+
+
+def _live_claude_session_id() -> str | None:
+    """Read the session ID Claude Code keeps current in its per-process pid file."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    sessions = Path(config) / "sessions"
+    pid = os.getppid()
+    for _ in range(8):
+        if pid <= 1:
+            return None
+        stat = _proc_stat(pid)
+        try:
+            record = json.loads((sessions / f"{pid}.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            record = None
+        if isinstance(record, dict) and record.get("pid") == pid:
+            start = record.get("procStart")
+            # A pid file whose start time differs is a stale record of a reused PID.
+            if stat is None or not isinstance(start, str) or stat[19] == start:
+                value = record.get("sessionId")
+                valid = isinstance(value, str) and SESSION_ID.fullmatch(value)
+                return value if valid else None
+        if stat is None or not stat[1].isdigit():
+            return None
+        pid = int(stat[1])
+    return None
+
+
 def _session_id() -> str | None:
     if CLIENT == "codex":
         return CODEX_THREAD.get()
-    value = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    # MCP env keeps the spawn-time ID after resume or /clear, unlike hooks
+    # (anthropics/claude-code#64412); the pid file follows the live session.
+    value = _live_claude_session_id() or os.environ.get("CLAUDE_CODE_SESSION_ID")
     return value if value else None
 
 
@@ -455,6 +494,7 @@ class MyTasksTest(unittest.TestCase):
                 {
                     "CLAUDE_PROJECT_DIR": self.temp_dir,
                     "CLAUDE_CODE_SESSION_ID": "test-session",
+                    "CLAUDE_CONFIG_DIR": self.temp_dir,
                 },
                 clear=False,
             )
@@ -700,6 +740,51 @@ class MyTasksTest(unittest.TestCase):
             value = cast(dict[str, object], value)[key]
         return value
 
+    def _pid_file(self, pid: int, **record: object) -> None:
+        sessions = Path(self.temp_dir) / "sessions"
+        sessions.mkdir(exist_ok=True)
+        (sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, **record}))
+
+    def _process_tree(self, stats: dict[int, tuple[int, str]]):
+        # Maps pid -> (ppid, starttime) as /proc would report them.
+        def fake(pid: int) -> list[str] | None:
+            if pid not in stats:
+                return None
+            ppid, start = stats[pid]
+            return ["S", str(ppid), *["0"] * 17, start]
+
+        return mock.patch(f"{__name__}._proc_stat", side_effect=fake)
+
+    def test_live_session_from_pid_file_overrides_spawn_time_environment(self):
+        # Resume keeps the MCP env on the startup ID while hooks see the live one.
+        self._pid_file(200, sessionId="live-session", procStart="555")
+        with (
+            mock.patch(f"{__name__}.os.getppid", return_value=100),
+            self._process_tree({100: (200, "1"), 200: (1, "555")}),
+        ):
+            self.assertEqual(_session_id(), "live-session")
+            task_create({"content": "Seen by hooks"})
+        self.assertIn("Seen by hooks", _task_path("live-session").read_text())
+        self.assertFalse(self.path.exists())
+
+    def test_unusable_pid_file_falls_back_to_environment(self):
+        # A reused PID (start time differs) and an unsafe file name are both rejected.
+        for record in (
+            {"sessionId": "live", "procStart": "999"},
+            {"sessionId": "../escape", "procStart": "555"},
+            {"sessionId": 7, "procStart": "555"},
+        ):
+            with self.subTest(record=record):
+                self._pid_file(200, **record)
+                with (
+                    mock.patch(f"{__name__}.os.getppid", return_value=200),
+                    self._process_tree({200: (1, "555")}),
+                ):
+                    self.assertIsNone(_live_claude_session_id())
+                    self.assertEqual(_session_id(), "test-session")
+        with mock.patch(f"{__name__}.os.getppid", return_value=300):
+            self.assertEqual(_session_id(), "test-session")
+
     def test_court_guard_fails_open(self):
         with (
             mock.patch(f"{__name__}.glob.glob", return_value=["transcript.jsonl"]),
@@ -741,13 +826,16 @@ class MyTasksTest(unittest.TestCase):
             mock.patch(f"{__name__}.read_tasks") as reader,
             mock.patch(f"{__name__}.write_tasks") as writer,
             mock.patch(f"{__name__}.glob.glob") as transcripts,
+            mock.patch(f"{__name__}._live_claude_session_id") as pid_file,
         ):
             for meta in (None, {}, {"threadId": "../other"}, {"threadId": 1}):
                 result = _call_tool({"name": "TaskList", "_meta": meta})
                 self.assertTrue(result["isError"])
-            reader.assert_not_called()
+            _call_tool({"name": "TaskList", "_meta": {"threadId": "thread-a"}})
+            reader.assert_called_once()
             writer.assert_not_called()
             transcripts.assert_not_called()
+            pid_file.assert_not_called()
 
     def test_codex_stdio_create_update_and_resume(self):
         command = [
