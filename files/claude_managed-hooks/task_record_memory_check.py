@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse:mcp__mytask__TaskCreate hook — surface the Stop-route lesson matching a task record (never denies, fail-open)."""
+"""PreToolUse:mcp__mytask__add_item hook — surface the Stop-route lesson matching a task record (never denies, fail-open)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import sys
 import unicodedata
 
-TOOL = "mcp__mytask__TaskCreate"
+TOOL = "mcp__mytask__add_item"
 
 
 def _run(payload: object) -> None:

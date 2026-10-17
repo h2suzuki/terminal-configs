@@ -33,7 +33,6 @@ tool_timeout_sec = 60
 
 [mcp_servers.mytask]
 command = "/usr/local/bin/mytask"
-args = ["--client", "codex"]
 default_tools_approval_mode = "approve"
 
 [mcp_servers.codegraph]
@@ -98,6 +97,15 @@ timeout = 10
 [[hooks.UserPromptSubmit.hooks]]
 type = "command"
 command = "python3 /etc/codex/hooks/plan_first_nudge.py --codex"
+timeout = 10
+
+# Binds this conversation to the ledger its mytask calls name, so prompt-time hooks can read it back.
+[[hooks.PostToolUse]]
+matcher = "^mcp__mytask__"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "python3 /etc/codex/hooks/mytask_host.py record --codex"
 timeout = 5
 
 # A write-failure claim at Stop retrieves the relevant Stop-routed lesson.

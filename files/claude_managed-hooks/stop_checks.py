@@ -441,25 +441,16 @@ def _load_json(path):
 
 
 def _task_records(payload):
-    session = payload.get("session_id")
-    if not isinstance(session, str) or not session:
-        return []
-    records = []
-    roots = []
-    for root in (os.environ.get("CLAUDE_PROJECT_DIR"), payload.get("cwd")):
-        if isinstance(root, str) and root and root not in roots:
-            roots.append(root)
-    for root in roots:
-        value = _load_json(os.path.join(root, "drafts", "tasks", session + ".json"))
-        if isinstance(value, list):
-            records.extend(item for item in value if isinstance(item, dict))
-        elif isinstance(value, dict):
-            nested = value.get("tasks")
-            if isinstance(nested, list):
-                records.extend(item for item in nested if isinstance(item, dict))
-            else:
-                records.append(value)
-    return records
+    try:
+        host = importlib.import_module("mytask_host")
+    except ImportError:
+        here = os.path.dirname(os.path.abspath(__file__))
+        sys.path.append(os.path.join(here, os.pardir, "shared_hooks"))  # repo layout
+        try:
+            host = importlib.import_module("mytask_host")
+        except ImportError:
+            return []
+    return host.session_items(payload, "claude")
 
 
 def _task_name(task):
@@ -753,7 +744,7 @@ def _task_tree_key(chain):
 
 
 def _task_tree(tasks):
-    """mytask の TaskList と同じ id / 状態 / 本文を、子は 2 字下げで親の下に並べる。"""
+    """mytask の get_ledger と同じ id / 状態 / 本文を、子は 2 字下げで親の下に並べる。"""
     by_id = {str(task.get("id", "")): task for task in tasks}
     rows = sorted(
         ((_task_ancestry(task, by_id), task) for task in tasks),

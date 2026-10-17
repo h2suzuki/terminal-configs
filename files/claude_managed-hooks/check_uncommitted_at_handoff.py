@@ -27,6 +27,7 @@ Exit:
 from __future__ import annotations
 
 import glob
+import importlib
 import json
 import os
 import re
@@ -295,29 +296,36 @@ def _git_uncommitted(cwd: str) -> list[str]:
     return files
 
 
-def _mytask_open_tasks(session_id: str, cwd: str) -> list[str]:
-    """Open items from the mytask MCP store (<cwd>/drafts/tasks/<sid>.json)."""  # dangling-ref-check: allow
-    path = os.path.join(cwd, "drafts", "tasks", f"{session_id}.json")
+def _mytask_host():
+    """The sibling mytask_host module, or None when it cannot be loaded."""
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        return []
-    if not isinstance(raw, list):
-        return []
+        return importlib.import_module("mytask_host")
+    except ImportError:
+        here = os.path.dirname(os.path.abspath(__file__))
+        sys.path.append(os.path.join(here, os.pardir, "shared_hooks"))  # repo layout
+    try:
+        return importlib.import_module("mytask_host")
+    except ImportError:
+        return None
+
+
+def _mytask_open_tasks(session_id: str) -> list[str]:
+    """Open items of the ledger the session is bound to, as `#<id> <content>`."""
+    host = _mytask_host()
+    items = host.session_items({"session_id": session_id}, "claude") if host else []
     return [
         f"#{task.get('id', '?')} {task.get('content', '')}".strip()
-        for task in raw
-        if isinstance(task, dict) and task.get("status") in OPEN_STATUSES
+        for task in items
+        if task.get("status") in OPEN_STATUSES
     ]
 
 
 def open_tasks(session_id: str, cwd: str) -> list[str]:
-    """All open work items in the session's mytask store; [] on any error (fail-open)."""
+    """All open work items in the session's mytask ledger; [] on any error (fail-open). cwd is unused."""
     if not session_id:
         return []
     try:
-        return _mytask_open_tasks(session_id, cwd)
+        return _mytask_open_tasks(session_id)
     except Exception:
         return []
 
@@ -390,38 +398,65 @@ def main() -> int:
 
 
 class OpenTasksTest(unittest.TestCase):
-    """open_tasks: mytask store の open 抽出と fail-open。 Run: python3 -m unittest check_uncommitted_at_handoff"""
+    """open_tasks: 束縛された mytask ledger の open 抽出と fail-open。 Run: python3 -m unittest check_uncommitted_at_handoff"""
 
     SID = "sid-test"
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.cwd = tmp.name
+        self.host = mock.Mock()
+        patcher = mock.patch.object(
+            sys.modules[__name__], "_mytask_host", return_value=self.host
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def _mytask(self, items: list) -> None:
-        d = os.path.join(self.cwd, "drafts", "tasks")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, f"{self.SID}.json"), "w", encoding="utf-8") as f:
-            json.dump(items, f)
+    def _ledger(self, items: list) -> None:
+        self.host.session_items.return_value = items
 
     def test_mytask_filters_by_status(self):
-        self._mytask(
+        self._ledger(
             [
                 {"id": "1", "content": "x", "status": "blocked"},
                 {"id": "2", "content": "y", "status": "completed"},
                 {"id": "3", "content": "z", "status": "delegated"},
+                {"id": "4", "content": "w", "status": "cancelled"},
             ]
         )
-        self.assertEqual(open_tasks(self.SID, self.cwd), ["#1 x", "#3 z"])
+        self.assertEqual(open_tasks(self.SID, "/unused"), ["#1 x", "#3 z"])
 
-    def test_missing_stores_and_empty_sid(self):
-        self.assertEqual(open_tasks(self.SID, self.cwd), [])
-        self.assertEqual(open_tasks("", self.cwd), [])
+    def test_the_claude_binding_of_the_session_is_read(self):
+        self._ledger([])
+        open_tasks(self.SID, "/unused")
+        self.host.session_items.assert_called_once_with(
+            {"session_id": self.SID}, "claude"
+        )
 
-    def test_malformed_store_files_ignored(self):
-        self._mytask([{"id": "1", "status": "pending"}, "not a dict"])
-        self.assertEqual(open_tasks(self.SID, self.cwd), ["#1"])
+    def test_unbound_or_missing_ledgers_and_empty_sid(self):
+        self._ledger([])
+        self.assertEqual(open_tasks(self.SID, "/unused"), [])
+        self.assertEqual(open_tasks("", "/unused"), [])
+        self.host.session_items.assert_called_once()
+
+    def test_items_without_content_still_list_their_id(self):
+        self._ledger([{"id": "1", "status": "pending"}, {"status": "pending"}])
+        self.assertEqual(open_tasks(self.SID, "/unused"), ["#1", "#?"])
+
+    def test_unloadable_module_or_failing_read_fails_open(self):
+        module = sys.modules[__name__]
+        with mock.patch.object(module, "_mytask_host", return_value=None):
+            self.assertEqual(open_tasks(self.SID, "/unused"), [])
+        self.host.session_items.side_effect = RuntimeError("boom")
+        self.assertEqual(open_tasks(self.SID, "/unused"), [])
+
+
+class MytaskHostLoadTest(unittest.TestCase):
+    """_mytask_host: the sibling module loads from the repo layout when it is not beside this file."""
+
+    def test_the_module_exposes_the_reader(self):
+        with mock.patch.object(sys, "path", list(sys.path)):
+            host = _mytask_host()
+        assert host is not None
+        self.assertTrue(callable(host.session_items))
 
 
 class GitUncommittedTest(unittest.TestCase):

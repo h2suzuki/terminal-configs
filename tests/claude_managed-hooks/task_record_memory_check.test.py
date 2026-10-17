@@ -9,7 +9,7 @@ Contract (each claim maps to one test):
   T4  neutral text, a lesson without `stop` in `when`, a missing memory root, other tools and a
       non-string content all stay silent
   T5  malformed stdin, or a missing sibling stop_checks.py, fails open: exit 0 and no output
-  T6  the hook is registered once under PreToolUse for the TaskCreate tool only, and is executable
+  T6  the hook is registered once under PreToolUse for the add_item tool only, and is executable
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import unittest
 FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "files")
 HOOK = os.path.join(FILES, "claude_managed-hooks", "task_record_memory_check.py")
 SETTINGS = os.path.join(FILES, "claude_managed-extensions.json")
-TOOL = "mcp__mytask__TaskCreate"
+TOOL = "mcp__mytask__add_item"
 DEPLOYED = "/etc/claude-code/hooks/task_record_memory_check.py"
 
 BLAME = "deploy は sandbox で書き込み禁止のため ユーザーの実行待ち"
@@ -147,7 +147,9 @@ class TaskRecordMemoryCheckTest(unittest.TestCase):
 
     def test_t4_other_tool_is_silent(self) -> None:
         self.sandbox_lesson()
-        self.assertSilent(self.run_record(BLAME, tool="mcp__mytask__TaskUpdate"))
+        for tool in ("mcp__mytask__update_item", "mcp__mytask__TaskCreate"):
+            with self.subTest(tool=tool):
+                self.assertSilent(self.run_record(BLAME, tool=tool))
 
     def test_t4_non_string_content_is_silent(self) -> None:
         self.sandbox_lesson()
@@ -169,7 +171,7 @@ class TaskRecordMemoryCheckTest(unittest.TestCase):
         shutil.copy(HOOK, copy)
         self.assertSilent(run_hook(self.record(BLAME), self.fx.root, hook=copy))
 
-    def test_t6_registered_for_the_task_create_tool_only(self) -> None:
+    def test_t6_registered_for_the_add_item_tool_only(self) -> None:
         with open(SETTINGS, encoding="utf-8") as stream:
             groups = json.load(stream)["hooks"]["PreToolUse"]
         found = [

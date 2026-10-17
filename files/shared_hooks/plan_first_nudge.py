@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
-"""Point real user prompts to the shared mytask skill; never block a turn.
+"""Point real user prompts to the shared mytask skill and show the conversation's ledger; never block a turn.
 
-Only model-facing UserPromptSubmit additionalContext is emitted. Empty prompts
-and harness-injected messages (task notifications, <agent-message> /
-<cross-session-message> deliveries, agent-coord wakes) stay silent; a
-compaction continuation still nudges.
+Only model-facing additionalContext is emitted: UserPromptSubmit carries the reminder
+plus the ledger block, a SessionStart after compaction carries the ledger block alone.
+Empty prompts and harness-injected messages (task notifications, <agent-message> /
+<cross-session-message> deliveries, agent-coord wakes) stay silent; a compaction
+continuation still nudges.
 
 The reminder pushes work into the ledger every prompt but nothing pushed it
-back out, so finished items piled up open. When the session holds open Tasks
-the reminder also prints them as a parent/child tree and asks for the closable
-ones to be closed. Any failure while reading the ledger drops that part only.
+back out, so finished items piled up open. When the conversation's ledger holds open
+items the block also prints them as a parent/child tree and asks for the closable
+ones to be closed. The ledger is the one the host bound to this session (mytask_host);
+any failure while reading it drops that part only.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
+import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+import mytask_host
 
 PURPOSE = "依頼を記録し、大きな作業を分解し、自分の計画を依頼に照らして見直すため、"
 NUDGE = (
@@ -47,127 +52,58 @@ SYNTHETIC_PREFIXES = (
 )
 
 CLOSE_NUDGE = "mytask: 終わった項目は completed に、不要な項目は cancelled に、理由があって実施しない項目は skipped にする"
-CLOSED_STATUSES = frozenset({"completed", "cancelled", "skipped", "deleted"})
-STATUS_EMOJI = {
-    "pending": "◻️",
-    "in_progress": "▶️",
-    "delegated": "🤖",
-    "blocked": "🚧",
-}
-DEFAULT_EMOJI = "◻️"
-TASK_BODY_CHARS = 60
-NUMERIC_ID = re.compile(r"[0-9]+(?:-[0-9]+)*")
+UNBOUND_BLOCK = "mytask: この会話の ledger_id が分かればそれを使い続け、なければ create_ledger で作る"
+GONE_STATES = {"unknown": "見つからない", "expired": "期限切れ"}
+TITLE_CHARS = 80
 
 
-def _emit_context(msg: str) -> None:
+def _emit_context(msg: str, event: str = "UserPromptSubmit") -> None:
     payload = {
         "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
+            "hookEventName": event,
             "additionalContext": msg,
         }
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
-def _load_json(path: str) -> object:
+def _ledger_block(
+    payload: dict, *, codex: bool, unbound: str | None = UNBOUND_BLOCK
+) -> str | None:
+    """Bound ledger の id・題名・open 項目のツリーとクローズ依頼。 読めない場合は None。"""
     try:
-        with open(path, encoding="utf-8") as stream:
-            return json.load(stream)
-    except (OSError, ValueError):
-        return None
-
-
-def _session_tasks(payload: dict) -> list[dict]:
-    """stop_checks.py と同じ mytask ledger を読む。"""
-    session = payload.get("session_id")
-    if not isinstance(session, str) or not session:
-        return []
-    records: list[dict] = []
-    roots: list[str] = []
-    for root in (os.environ.get("CLAUDE_PROJECT_DIR"), payload.get("cwd")):
-        if isinstance(root, str) and root and root not in roots:
-            roots.append(root)
-    for root in roots:
-        value = _load_json(os.path.join(root, "drafts", "tasks", session + ".json"))
-        if isinstance(value, list):
-            records.extend(item for item in value if isinstance(item, dict))
-    return records
-
-
-def _open_tasks(tasks: list[dict]) -> list[dict]:
-    return [
-        task
-        for task in tasks
-        if str(task.get("status", "")).lower() not in CLOSED_STATUSES
-    ]
-
-
-def _ancestry(task: dict, by_id: dict[str, dict]) -> list[str]:
-    """root から自身までの id。 数字 id は `-` 区切り、他は台帳の parent 欄をたどる。"""
-    task_id = str(task.get("id", ""))
-    if NUMERIC_ID.fullmatch(task_id):
-        parts = task_id.split("-")
-        return ["-".join(parts[: depth + 1]) for depth in range(len(parts))]
-    chain = [task_id]
-    parent = task.get("parent")
-    while isinstance(parent, str) and parent in by_id and parent not in chain:
-        chain.append(parent)
-        parent = by_id[parent].get("parent")
-    chain.reverse()
-    return chain
-
-
-def _tree_key(chain: list[str]) -> tuple:
-    leaf = chain[-1] if chain else ""
-    if NUMERIC_ID.fullmatch(leaf):
-        return (0, tuple(int(part) for part in leaf.split("-")), ())
-    return (1, (), tuple(chain))
-
-
-def _task_body(task: dict) -> str:
-    for key in ("content", "subject", "activeForm", "name"):
-        value = task.get(key)
-        if isinstance(value, str) and value.strip():
-            text = " ".join(value.split())
-            return (
-                text if len(text) <= TASK_BODY_CHARS else text[:TASK_BODY_CHARS] + "…"
-            )
-    return "(本文なし)"
-
-
-def _task_tree(tasks: list[dict]) -> list[str]:
-    """mytask の TaskList と同じ id / 状態 / 本文を、子は 2 字下げで親の下に並べる。"""
-    by_id = {str(task.get("id", "")): task for task in tasks}
-    rows = []
-    for task in tasks:
-        chain = _ancestry(task, by_id)
-        rows.append((_tree_key(chain), len(chain) - 1, task))
-    rows.sort(key=lambda row: row[0])
-    lines = []
-    for _key, depth, task in rows:
-        status = str(task.get("status", "")).lower()
-        emoji = STATUS_EMOJI.get(status, DEFAULT_EMOJI)
-        body = _task_body(task)
-        owner = task.get("owner")
-        if status == "delegated" and isinstance(owner, str) and owner:
-            body += f" [{owner}]"
-        lines.append(f"{'  ' * depth}{task.get('id', '?')} {emoji} {body}")
-    return lines
-
-
-def _close_block(payload: dict) -> str | None:
-    """open Task のツリーとクローズ依頼。 0 件 / 台帳が読めない場合は None。"""
-    try:
-        opened = _open_tasks(_session_tasks(payload))
-        if not opened:
+        ledger_id, state, ledger = mytask_host.conversation_ledger(
+            payload, "codex" if codex else "claude"
+        )
+        if state == "unbound":
+            return unbound
+        if state in GONE_STATES:
+            return f"mytask: ledger {ledger_id} は{GONE_STATES[state]}。create_ledger で新しい ledger を作る"
+        if state != "live" or ledger is None:
             return None
-        return "\n".join(_task_tree(opened) + [CLOSE_NUDGE])
+        title = ledger.get("title")
+        label = (
+            f" ({mytask_host.clip(title, TITLE_CHARS)})"
+            if isinstance(title, str) and title.strip()
+            else ""
+        )
+        lines = [
+            f"mytask ledger_id: {ledger_id}{label} — この会話ではこの ledger_id を使い続ける"
+        ]
+        items = [item for item in ledger.get("items", []) if isinstance(item, dict)]
+        if opened := mytask_host.open_tasks(items):
+            lines += mytask_host.task_tree(opened) + [CLOSE_NUDGE]
+        return "\n".join(lines)
     except Exception:
         return None
 
 
 def _run(payload: object, *, codex: bool = False) -> int:
     if not isinstance(payload, dict):
+        return 0
+    if payload.get("hook_event_name") == "SessionStart":
+        if block := _ledger_block(payload, codex=codex, unbound=None):
+            _emit_context(block, "SessionStart")
         return 0
     prompt = payload.get("prompt")
     if (
@@ -176,8 +112,8 @@ def _run(payload: object, *, codex: bool = False) -> int:
         and not prompt.lstrip().startswith(SYNTHETIC_PREFIXES)
     ):
         message = CODEX_NUDGE if codex else NUDGE
-        close = _close_block(payload)
-        _emit_context(f"{message}\n{close}" if close else message)
+        block = _ledger_block(payload, codex=codex)
+        _emit_context(f"{message}\n{block}" if block else message)
     return 0
 
 
@@ -192,15 +128,41 @@ def main() -> int:
         return 0
 
 
-class NudgeTest(unittest.TestCase):
+class HookCase(unittest.TestCase):
+    """The bound ledger is stubbed at the mytask_host boundary; its own tests cover reading it."""
+
+    SESSION = "ledger-nudge-session"
+    LEDGER_ID = "ldg_" + "A" * 22
+
+    def setUp(self):
+        self.read = self.enterContext(
+            mock.patch.object(mytask_host, "conversation_ledger")
+        )
+        self.set_state("unavailable")
+
+    def set_state(self, state: str, ledger: dict | None = None) -> None:
+        ledger_id = None if state == "unbound" else self.LEDGER_ID
+        self.read.return_value = (ledger_id, state, ledger)
+
+    def live(self, *items: dict, title: object = "調査") -> None:
+        ledger = {"ledger_id": self.LEDGER_ID, "title": title, "items": list(items)}
+        self.set_state("live", ledger)
+
+    def item(self, item_id: str, status: str = "pending", **extra) -> dict:
+        return {"id": item_id, "content": "覚え書き", "status": status, **extra}
+
+    def emitted(self, payload: dict, *, codex: bool = False) -> list:
+        with mock.patch.object(sys.modules[__name__], "_emit_context") as emit:
+            self.assertEqual(_run(payload, codex=codex), 0)
+        return emit.call_args_list
+
+
+class NudgeTest(HookCase):
     def test_client_specific_skill_reference(self):
         for codex, expected in ((False, NUDGE), (True, CODEX_NUDGE)):
-            with (
-                self.subTest(codex=codex),
-                mock.patch.object(sys.modules[__name__], "_emit_context") as emit,
-            ):
-                self.assertEqual(_run({"prompt": "追加の依頼です"}, codex=codex), 0)
-                emit.assert_called_once_with(expected)
+            with self.subTest(codex=codex):
+                calls = self.emitted({"prompt": "追加の依頼です"}, codex=codex)
+                self.assertEqual(calls, [mock.call(expected)])
 
     def test_empty_prompts_are_silent(self):
         with mock.patch.object(sys.modules[__name__], "_emit_context") as emit:
@@ -252,138 +214,226 @@ class NudgeTest(unittest.TestCase):
             "does <cross-session-message from= reach the hook?",
         ):
             for codex, expected in ((False, NUDGE), (True, CODEX_NUDGE)):
-                with (
-                    self.subTest(codex=codex, prompt=prompt),
-                    mock.patch.object(sys.modules[__name__], "_emit_context") as emit,
-                ):
-                    _run({"prompt": prompt}, codex=codex)
-                    emit.assert_called_once_with(expected)
+                with self.subTest(codex=codex, prompt=prompt):
+                    calls = self.emitted({"prompt": prompt}, codex=codex)
+                    self.assertEqual(calls, [mock.call(expected)])
 
     def test_only_model_context_is_emitted(self):
-        for codex in (False, True):
-            output = []
-            with mock.patch.object(sys, "stdout", mock.Mock(write=output.append)):
-                _run({"prompt": "作業を再開して"}, codex=codex)
-            result = json.loads("".join(output))
-            self.assertEqual(set(result), {"hookSpecificOutput"})
-            self.assertEqual(
-                result["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit"
-            )
-            self.assertNotIn("ToolSearch", CODEX_NUDGE)
-
-
-class CloseNudgeTest(unittest.TestCase):
-    SESSION = "close-nudge-session"
-
-    def setUp(self):
-        self.temp_dir = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(
-            mock.patch.dict(
-                os.environ,
-                {"HOME": self.temp_dir, "CLAUDE_PROJECT_DIR": self.temp_dir},
-                clear=False,
-            )
+        events = (
+            {"prompt": "作業を再開して"},
+            {"hook_event_name": "SessionStart"},
         )
-        self.payload = {"session_id": self.SESSION, "cwd": self.temp_dir}
+        self.live(self.item("1"))
+        for payload, event in zip(
+            events, ("UserPromptSubmit", "SessionStart"), strict=True
+        ):
+            for codex in (False, True):
+                output = []
+                with mock.patch.object(sys, "stdout", mock.Mock(write=output.append)):
+                    _run(payload, codex=codex)
+                result = json.loads("".join(output))
+                self.assertEqual(set(result), {"hookSpecificOutput"})
+                self.assertEqual(result["hookSpecificOutput"]["hookEventName"], event)
+        self.assertNotIn("ToolSearch", CODEX_NUDGE)
 
-    def ledger(self, tasks: list[dict]) -> None:
-        directory = os.path.join(self.temp_dir, "drafts", "tasks")
-        os.makedirs(directory, exist_ok=True)
-        with open(
-            os.path.join(directory, self.SESSION + ".json"), "w", encoding="utf-8"
-        ) as stream:
-            json.dump(tasks, stream, ensure_ascii=False)
 
-    def task(self, task_id: str, status: str = "pending", **extra) -> dict:
-        return {"id": task_id, "content": "覚え書き", "status": status, **extra}
+class LedgerBlockTest(HookCase):
+    HEAD = f"mytask ledger_id: {HookCase.LEDGER_ID} (調査) — この会話ではこの ledger_id を使い続ける"
 
-    def test_open_tasks_add_the_tree_and_the_close_line(self):
-        self.ledger([self.task("1", "in_progress"), self.task("2", "completed")])
-        block = _close_block(self.payload)
-        self.assertEqual(block, f"1 ▶️ 覚え書き\n{CLOSE_NUDGE}")
+    def block(self, *, codex: bool = False) -> str | None:
+        return _ledger_block({"session_id": self.SESSION}, codex=codex)
 
-    def test_blocked_tasks_count_as_open(self):
-        self.ledger([self.task("1", "blocked"), self.task("2", "cancelled")])
-        block = _close_block(self.payload)
-        self.assertEqual(block, f"1 🚧 覚え書き\n{CLOSE_NUDGE}")
+    def test_open_items_add_the_tree_and_the_close_line(self):
+        self.live(self.item("1", "in_progress"), self.item("2", "completed"))
+        self.assertEqual(self.block(), f"{self.HEAD}\n1 ▶️ 覚え書き\n{CLOSE_NUDGE}")
 
-    def test_delegated_tasks_show_their_owner(self):
-        self.ledger(
-            [
-                self.task("1", "in_progress"),
-                self.task("2", "delegated", owner="agent-a"),
-                self.task("3", "delegated"),
-            ]
+    def test_blocked_and_delegated_items_count_as_open(self):
+        self.live(
+            self.item("1", "blocked"),
+            self.item("2", "delegated", owner="agent-a"),
+            self.item("3", "cancelled"),
         )
-        block = _close_block(self.payload)
         self.assertEqual(
-            block,
-            f"1 ▶️ 覚え書き\n2 🤖 覚え書き [agent-a]\n3 🤖 覚え書き\n{CLOSE_NUDGE}",
+            self.block(),
+            f"{self.HEAD}\n1 🚧 覚え書き\n2 🤖 覚え書き [agent-a]\n{CLOSE_NUDGE}",
         )
 
     def test_children_are_indented_under_their_parent(self):
-        self.ledger(
-            [
-                self.task(task_id)
-                for task_id in ("4-10", "4-1-10", "5", "4-1-2", "4-1", "4", "4-2")
-            ]
-        )
-        block = _close_block(self.payload)
+        self.live(*(self.item(i) for i in ("4-1", "5", "4", "4-1-2")))
+        block = self.block()
         assert block is not None
         self.assertEqual(
-            block.splitlines()[:-1],
+            block.splitlines()[1:-1],
             [
                 "4 ◻️ 覚え書き",
                 "  4-1 ◻️ 覚え書き",
                 "    4-1-2 ◻️ 覚え書き",
-                "    4-1-10 ◻️ 覚え書き",
-                "  4-2 ◻️ 覚え書き",
-                "  4-10 ◻️ 覚え書き",
                 "5 ◻️ 覚え書き",
             ],
         )
 
-    def test_parent_field_builds_the_tree_for_non_numeric_ids(self):
-        self.ledger(
-            [
-                self.task("child", parent="root"),
-                self.task("root"),
-                self.task("grandchild", parent="child"),
-            ]
-        )
-        block = _close_block(self.payload)
+    def test_a_ledger_with_nothing_open_names_itself_without_the_close_line(self):
+        for items in ([], [self.item("1", "completed"), self.item("2", "skipped")]):
+            with self.subTest(items=items):
+                self.live(*items)
+                self.assertEqual(self.block(), self.HEAD)
+
+    def test_titles_are_one_clipped_line_and_may_be_absent(self):
+        self.live(title="長い\n題名 " * 40)
+        block = self.block()
         assert block is not None
+        self.assertEqual(len(block.splitlines()), 1)
+        self.assertIn("…) — ", block)
+        for title in (None, "", "  ", 5):
+            with self.subTest(title=title):
+                self.live(title=title)
+                self.assertEqual(
+                    self.block(),
+                    f"mytask ledger_id: {self.LEDGER_ID} — この会話ではこの ledger_id を使い続ける",
+                )
+
+    def test_a_gone_ledger_says_so_and_asks_for_a_new_one(self):
+        for state, reason in (("unknown", "見つからない"), ("expired", "期限切れ")):
+            with self.subTest(state=state):
+                self.set_state(state)
+                self.assertEqual(
+                    self.block(),
+                    f"mytask: ledger {self.LEDGER_ID} は{reason}。create_ledger で新しい ledger を作る",
+                )
+
+    def test_unbound_conversation_is_told_to_reuse_or_create(self):
+        self.set_state("unbound")
+        self.assertEqual(self.block(), UNBOUND_BLOCK)
+
+    def test_unavailable_or_failing_reads_add_nothing(self):
+        self.set_state("unavailable")
+        self.assertIsNone(self.block())
+        self.read.side_effect = RuntimeError("boom")
+        self.assertIsNone(self.block())
+
+    def test_the_client_picks_the_binding_store(self):
+        for codex, client in ((False, "claude"), (True, "codex")):
+            with self.subTest(client=client):
+                self.block(codex=codex)
+                self.assertEqual(
+                    self.read.call_args, mock.call({"session_id": self.SESSION}, client)
+                )
+
+
+class EventTest(HookCase):
+    def test_prompt_carries_the_reminder_then_the_ledger_block(self):
+        self.live(self.item("1"))
+        (call,) = self.emitted(
+            {"session_id": self.SESSION, "prompt": "続きをお願いします"}
+        )
         self.assertEqual(
-            block.splitlines()[:-1],
-            ["root ◻️ 覚え書き", "  child ◻️ 覚え書き", "    grandchild ◻️ 覚え書き"],
-        )
-
-    def test_long_bodies_are_cut_to_one_line(self):
-        self.ledger([{"id": "1", "content": "詳細" * 80, "status": "pending"}])
-        block = _close_block(self.payload)
-        assert block is not None
-        line = block.splitlines()[0]
-        self.assertEqual(len(block.splitlines()), 2)
-        self.assertEqual(line, "1 ◻️ " + "詳細" * (TASK_BODY_CHARS // 2) + "…")
-
-    def test_closed_ledger_and_missing_session_add_nothing(self):
-        self.assertIsNone(_close_block(self.payload))
-        self.ledger(
+            call.args[0].splitlines(),
             [
-                self.task("1", "completed"),
-                self.task("2", "cancelled"),
-                self.task("3", "skipped"),
-            ]
+                NUDGE,
+                f"mytask ledger_id: {self.LEDGER_ID} (調査) — この会話ではこの ledger_id を使い続ける",
+                "1 ◻️ 覚え書き",
+                CLOSE_NUDGE,
+            ],
         )
-        self.assertIsNone(_close_block(self.payload))
-        self.assertIsNone(_close_block({"prompt": "session_id なし"}))
+        self.assertEqual(len(call.args), 1)
 
-    def test_tree_rides_the_skill_reminder(self):
-        self.ledger([self.task("1")])
-        with mock.patch.object(sys.modules[__name__], "_emit_context") as emit:
-            _run({**self.payload, "prompt": "続きをお願いします"})
-        emitted = emit.call_args[0][0]
-        self.assertEqual(emitted.splitlines(), [NUDGE, "1 ◻️ 覚え書き", CLOSE_NUDGE])
+    def test_prompt_of_an_unbound_conversation_gets_the_unbound_line(self):
+        self.set_state("unbound")
+        calls = self.emitted({"prompt": "続きをお願いします"}, codex=True)
+        self.assertEqual(calls, [mock.call(f"{CODEX_NUDGE}\n{UNBOUND_BLOCK}")])
+
+    def test_session_start_emits_the_ledger_block_alone(self):
+        self.live(self.item("1"))
+        calls = self.emitted({"hook_event_name": "SessionStart", "source": "compact"})
+        (call,) = calls
+        self.assertEqual(call.args[1], "SessionStart")
+        self.assertNotIn(NUDGE, call.args[0])
+        self.assertTrue(call.args[0].startswith("mytask ledger_id: "))
+        self.assertIn(CLOSE_NUDGE, call.args[0])
+
+    def test_session_start_reports_a_gone_ledger(self):
+        self.set_state("expired")
+        (call,) = self.emitted({"hook_event_name": "SessionStart"})
+        self.assertIn("期限切れ", call.args[0])
+        self.assertEqual(call.args[1], "SessionStart")
+
+    def test_session_start_is_silent_when_unbound_or_unavailable(self):
+        for state in ("unbound", "unavailable"):
+            with self.subTest(state=state):
+                self.set_state(state)
+                self.assertEqual(
+                    self.emitted({"hook_event_name": "SessionStart", "prompt": "x"}), []
+                )
+
+
+class EndToEndTest(unittest.TestCase):
+    """The script as a hook runs it: a stdin payload, the bound ledger read through the service."""
+
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = tmp / "fake_mytask"
+        server.write_text(
+            mytask_host.FAKE_SERVER.format(python=sys.executable), encoding="utf-8"
+        )
+        server.chmod(0o755)
+        (tmp / "ledgers").mkdir()
+        spec = {"kind": "live", "ledger": mytask_host.LEDGER}
+        (tmp / "ledgers" / mytask_host.LEDGER_ID).write_text(
+            json.dumps(spec), encoding="utf-8"
+        )
+        self.env = {
+            **os.environ,
+            "MYTASK_HOST_HOME": str(tmp / "host"),
+            "MYTASK_BIN": str(server),
+            "FAKE_MYTASK_DIR": str(tmp / "ledgers"),
+        }
+        self.enterContext(mock.patch.dict(os.environ, self.env))
+
+    def run_hook(self, payload: dict, *argv: str) -> dict | None:
+        done = subprocess.run(
+            [sys.executable, __file__, *argv],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+            env=self.env,
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout else None
+
+    def test_bound_conversation_gets_its_ledger_on_both_events(self):
+        session = {"session_id": mytask_host.SESSION}
+        ledger_id = mytask_host.LEDGER_ID
+        mytask_host.record(
+            mytask_host.hook_payload("get_ledger", {"ledger_id": ledger_id}), "claude"
+        )
+        head = f"mytask ledger_id: {ledger_id} (調査) — この会話ではこの ledger_id を使い続ける"
+        prompt = self.run_hook({**session, "prompt": "続き"})
+        assert prompt is not None
+        self.assertEqual(prompt["hookEventName"], "UserPromptSubmit")
+        self.assertEqual(
+            prompt["additionalContext"].splitlines(),
+            [NUDGE, head, "1 ◻️ a", CLOSE_NUDGE],
+        )
+        compact = self.run_hook({**session, "hook_event_name": "SessionStart"})
+        assert compact is not None
+        self.assertEqual(compact["hookEventName"], "SessionStart")
+        self.assertEqual(
+            compact["additionalContext"].splitlines(), [head, "1 ◻️ a", CLOSE_NUDGE]
+        )
+
+    def test_codex_reads_its_own_binding(self):
+        payload = {"session_id": mytask_host.SESSION, "prompt": "続き"}
+        mytask_host.record(
+            mytask_host.hook_payload(
+                "get_ledger", {"ledger_id": mytask_host.LEDGER_ID}
+            ),
+            "claude",
+        )
+        codex = self.run_hook(payload, "--codex")
+        assert codex is not None
+        self.assertEqual(codex["additionalContext"], f"{CODEX_NUDGE}\n{UNBOUND_BLOCK}")
 
 
 if __name__ == "__main__":

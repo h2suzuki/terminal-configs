@@ -1,9 +1,11 @@
 {
   "permissions": {
     "allow": [
-      "mcp__mytask__TaskCreate",
-      "mcp__mytask__TaskUpdate",
-      "mcp__mytask__TaskList"
+      "mcp__mytask__create_ledger",
+      "mcp__mytask__add_item",
+      "mcp__mytask__update_item",
+      "mcp__mytask__get_ledger",
+      "mcp__mytask__list_ledgers"
     ],
     "deny": [
       "TaskCreate",
@@ -77,7 +79,7 @@
         "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/cross_session_send_gate.py" } ]
       },
       {
-        "matcher": "^mcp__mytask__TaskCreate$",
+        "matcher": "^mcp__mytask__add_item$",
         "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/task_record_memory_check.py" } ]
       },
       {
@@ -118,6 +120,10 @@
         "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/memory_routing_gate.py sync" } ]
       },
       {
+        "matcher": "^mcp__mytask__",
+        "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/mytask_host.py record" } ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           { "type": "command", "command": "/etc/claude-code/hooks/codex_broker_sweep.py", "timeout": 120 },
@@ -146,7 +152,8 @@
       { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/session_resume_context.py" } ] },
       { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/reap_orphan_helpers.py" } ] },
       { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/codex_broker_sweep.py", "timeout": 120 } ] },
-      { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/memory_sync_pull.py" } ] }
+      { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/memory_sync_pull.py" } ] },
+      { "matcher": "compact", "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/plan_first_nudge.py" } ] }
     ],
     "UserPromptSubmit": [
       { "hooks": [ { "type": "command", "command": "/usr/local/bin/claude_hook_bundle --timeout 25 --file /etc/claude-code/hooks/user_prompt_submit.hooks", "timeout": 30 } ] }

@@ -36,6 +36,11 @@ SESSION_HOOKS = (
     ("SessionStart", os.path.join(HOOKS, "reap_orphan_helpers.py"), False),
     ("SessionStart", os.path.join(HOOKS, "codex_broker_sweep.py"), True),
     ("SessionStart", os.path.join(HOOKS, "memory_sync_pull.py"), False),
+    (
+        "SessionStart",
+        os.path.join(ROOT, "shared_hooks", "plan_first_nudge.py"),
+        False,
+    ),
     ("UserPromptSubmit", os.path.join(HOOKS, "check_uncommitted_at_handoff.py"), False),
     ("UserPromptSubmit", os.path.join(HOOKS, "codex_delegation_surface.py"), True),
     (

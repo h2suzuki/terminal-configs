@@ -110,7 +110,7 @@ test 方針: tool 順序を入れ替えた 3 transcript (Task 先行 / Task 後�
 入力: (a) `final_text` に作業遂行宣言、(b) 先送り発言 (「別タスクに切り出し / 分け」「今は処置 / 対処しません」「後回し」
 「後で対処 / やる / 考える」「TODO として」「次回対応 / やる」— f74b979 の roster)、
 (c) `edited_paths` が 3 件以上 — のいずれか。
-出力: session の mytask store (`drafts/tasks/<session_id>.json`、status 不問) が  # dangling-ref-check: allow
+出力: session に束縛された mytask ledger (host の binding から読む。status 不問) が
 空、かつ turn 内に Task tool 呼び出しも無ければ warn 1 行。
 新規 prompt の turn で (c) が成立すると C6 も block し、block 時は warn を出さないため、(c) は C6 の block として現れる。
 test 方針: (c) の 3 件で C6 が block し warn が出ないことを固定し、(b) で Task store 非空なら pass。
@@ -322,10 +322,11 @@ last_stop_epoch と同じ秒でも据え置くこと。空 identity は `-` で�
 
 ### C18 決定性と純度
 
-LLM 呼び出し無し。stdlib のみ (`json` `os` `re` `sys` `fcntl` `datetime` `unicodedata`)。
+LLM 呼び出し無し。stdlib のみ (`json` `os` `re` `sys` `fcntl` `datetime` `unicodedata`)。例外は ledger 読込の `mytask_host` で、
+これは `importlib.import_module` で fail-open に読む (無ければ ledger は空として扱う)。
 hook file は実行 bit を持ち (`os.access(HOOK, os.X_OK)`)、shebang は `#!/usr/bin/env python3` (登録は bare path で起動する)。
-他 hook からの import 無し (`check_uncommitted_at_handoff` / `memory_surface` への依存を全廃)。
-子プロセス起動無し (`git` を呼ばない — `has_git_verify` は `bash_commands` の文字列から判定する)。
+`mytask_host` 以外の hook からの import 無し (`check_uncommitted_at_handoff` / `memory_surface` への依存を全廃)。
+hook 自身は子プロセスを起動しない (`git` を呼ばない — `has_git_verify` は `bash_commands` の文字列から判定する。ledger 読込の server 起動は `mytask_host` が持つ)。
 同一 payload + 同一 transcript + 同一状態 file から常に同一 stdout/stderr/exit code。
 どの family の例外も他 family を巻き込まず、hook 全体は必ず fail-open。
 出力する family id は §2.1 の 15 個の集合に限る (許可集合)。drop した 4 family の id
@@ -345,9 +346,9 @@ entry も候補になる。 返りが空・CLI 不在・CLI が旧版で `load_c
 CLI は test 内で生成する stub で足りる (実 parser の契約は claude_memory_sync.clones.test.py が持つ)。同様に C7 / C9 / C10 / C11 / C15 / C17 が読む状態 file
 (`~/.claude/hooks/state/wind_down_signal/`、
 `~/.cache/claude-tui-statusline/`) は全て `$HOME` / `$XDG_CACHE_HOME` 起点で解決し、
-mytask store は `$CLAUDE_PROJECT_DIR` と payload の `cwd` 起点で解決する。
+mytask ledger は host の binding (`MYTASK_HOST_HOME` 起点) と `MYTASK_BIN` の server 経由で読む。
 test 方針: memory root を空 dir に向けた Stop で memory-reminder が 0 件、entry を置いた dir に
-向けた Stop で 1 件。temp HOME の task store が C7 の pairing に効くこと。
+向けた Stop で 1 件。temp の ledger binding が C7 の pairing に効くこと。
 
 ### C20 impossibility-claim (block)
 
@@ -368,7 +369,7 @@ test 方針: 裸の「実装不能」は block、path を挙げて Grep した t
 入力: scan に完了語 (「完了」「終了」「終わりました」「クローズ」`completed` `done`。「未完了」「不完了」は数えない。
 英語は語境界で照合し `abandoned` に当てない) があり、Task store に open な task が 1 件以上ある turn。
 open = status が `completed` / `cancelled` / `deleted` 以外 (`blocked` も open)。
-出力: open 件数に続けて open Task を mytask の TaskList と同じ形 (id + 状態 emoji + 本文 1 行。本文は
+出力: open 件数に続けて open Task を mytask の get_ledger と同じ形 (id + 状態 emoji + 本文 1 行。本文は
 `TASK_BODY_CHARS` 文字で切る) で親子ツリーに並べ、最後にクローズを促す 1 行を出す warn。子の深さは数字 id の
 `-` 区切りから、数字でない id は台帳の `parent` 欄から決め、2 字ずつ下げる。件数が多くても全件出す。
 open 0 件、完了語なしの turn は no-op。wind-down 宣言中も no-op (C9 が同じことを block で出すため)。
@@ -388,6 +389,17 @@ import sys
 import tempfile
 import unittest
 
+# Answers the one resources/read line the hook sends with the ledger file named by FAKE_LEDGER_FILE.
+FAKE_MYTASK = """#!PYTHON
+import json, os, sys
+request = json.loads(sys.stdin.readline())
+with open(os.environ["FAKE_LEDGER_FILE"], encoding="utf-8") as stream:
+    text = stream.read()
+contents = [{"uri": request["params"]["uri"], "mimeType": "application/json", "text": text}]
+result = {"resultType": "complete", "contents": contents}
+print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+"""
+
 HOOK = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..",
@@ -405,6 +417,7 @@ MEMORY_SURFACE = os.path.join(
     "memory_surface.py",
 )
 SESSION = "11111111-2222-3333-4444-555555555555"
+LEDGER_ID = "ldg_" + "A" * 22
 MODEL = "claude-opus-5"
 # A conclusion line that satisfies communication-lint rule 1 (emoji-led final line).
 TAIL = "\n\n\U0001f537 [結論] 以上です。"
@@ -619,7 +632,7 @@ def read(path: str) -> dict:
 
 
 def upsert() -> dict:
-    return call("mcp__mytask__TaskUpdate", id="1", status="in_progress")
+    return call("mcp__mytask__update_item", id="1", status="in_progress")
 
 
 SUBAGENT = [
@@ -639,6 +652,13 @@ class Fixture:
         self.memory = os.path.join(self.tmp, "memory")
         for path in (self.home, self.cwd, self.cache, self.memory):
             os.makedirs(path)
+        self.host_home = os.path.join(self.tmp, "mytask-host")
+        self.ledger_file = os.path.join(self.tmp, "ledger.json")
+        self.mytask_bin = os.path.join(self.tmp, "mytask")
+        with open(self.mytask_bin, "w", encoding="utf-8") as stream:
+            stream.write(FAKE_MYTASK.replace("PYTHON", sys.executable, 1))
+        os.chmod(self.mytask_bin, 0o755)
+        self.tasks: list[dict] = []
         self.transcript = os.path.join(self.tmp, "session.jsonl")
         self.write([])
 
@@ -665,22 +685,24 @@ class Fixture:
         return path
 
     def task(self, content: str, status: str = "in_progress") -> None:
-        path = os.path.join(self.cwd, "drafts", "tasks", SESSION + ".json")
-        tasks = []
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as stream:
-                tasks = json.load(stream)
         self.mytask_tasks(
-            [*tasks, {"id": content, "content": content, "status": status}]
+            [*self.tasks, {"id": content, "content": content, "status": status}]
         )
 
-    def mytask_tasks(self, tasks: list[dict]) -> None:
-        directory = os.path.join(self.cwd, "drafts", "tasks")
+    def mytask_tasks(self, tasks: list[dict], client: str = "claude") -> None:
+        """Bind the session to a ledger holding `tasks`, as the host does after a mytask call."""
+        self.tasks = tasks
+        ledger = {"ledger_id": LEDGER_ID, "title": "契約 test", "items": tasks}
+        with open(self.ledger_file, "w", encoding="utf-8") as stream:
+            json.dump(ledger, stream, ensure_ascii=False)
+        directory = os.path.join(self.host_home, client)
         os.makedirs(directory, exist_ok=True)
         with open(
             os.path.join(directory, SESSION + ".json"), "w", encoding="utf-8"
         ) as stream:
-            json.dump(tasks, stream, ensure_ascii=False)
+            json.dump(
+                {"ledger_id": LEDGER_ID, "bound_at": "2026-10-17T00:00:00Z"}, stream
+            )
 
     def wind_down(self, latest: bool = True) -> None:
         """Mirror the UserPromptSubmit writer: latest-prompt flag plus a sticky declaration."""
@@ -756,6 +778,9 @@ def run_hook(
         "HOME": fixture.home,
         "XDG_CACHE_HOME": fixture.cache,
         "CLAUDE_PROJECT_DIR": fixture.cwd,
+        "MYTASK_BIN": fixture.mytask_bin,
+        "MYTASK_HOST_HOME": fixture.host_home,
+        "FAKE_LEDGER_FILE": fixture.ledger_file,
         "LANG": "C.UTF-8",
         "PYTHONIOENCODING": "utf-8",
     }
@@ -973,7 +998,7 @@ class TurnFunnelTest(StopChecksTest):
         self.fx.write(
             [
                 prompt(),
-                call("mcp__mytask__TaskUpdate", id="1", status="in_progress"),
+                call("mcp__mytask__update_item", id="1", status="in_progress"),
                 injected(
                     "Skill /writing-code was loaded earlier (see the invoked-skills reminder above)"
                 ),
@@ -994,7 +1019,7 @@ class TurnFunnelTest(StopChecksTest):
         self.fx.write(
             [
                 prompt(),
-                call("mcp__mytask__TaskUpdate", id="1", status="in_progress"),
+                call("mcp__mytask__update_item", id="1", status="in_progress"),
                 injected(
                     "(Re-invocation of /writing-todos — the skill instructions were "
                     "previously loaded; the arguments or dynamic output below are new.)"
@@ -1013,7 +1038,7 @@ class TurnFunnelTest(StopChecksTest):
         self.fx.write(
             [
                 prompt(),
-                call("mcp__mytask__TaskUpdate", id="1", status="in_progress"),
+                call("mcp__mytask__update_item", id="1", status="in_progress"),
                 skill_preamble("writing-todos"),
                 edit(self.fx.repo_file("a.py")),
                 bash("git commit -m 'fix'"),
@@ -1168,7 +1193,7 @@ class TaskPlanFirstTest(StopChecksTest):
         self.fx.write(
             [
                 prompt(),
-                call("mcp__mytask__TaskCreate", content="契約 test"),
+                call("mcp__mytask__add_item", content="契約 test"),
                 *self.work(),
             ]
         )
@@ -1179,7 +1204,7 @@ class TaskPlanFirstTest(StopChecksTest):
     def test_c6_task_upsert_after_the_first_tool_blocks(self):
         entries = self.work()
         self.fx.write(
-            [prompt(), entries[0], call("mcp__mytask__TaskUpdate", id="1"), entries[1]]
+            [prompt(), entries[0], call("mcp__mytask__update_item", id="1"), entries[1]]
         )
         self.assertBlocks(run_hook(self.fx, "編集しました。" + TAIL), "task-plan-first")
 
@@ -1189,12 +1214,12 @@ class TaskPlanFirstTest(StopChecksTest):
 
     def test_c6_tool_search_before_the_task_upsert_passes(self):
         """C6: loading the mytask schema is not work, so it may precede the upsert."""
-        schema = call("ToolSearch", query="select:mcp__mytask__TaskCreate")
+        schema = call("ToolSearch", query="select:mcp__mytask__add_item")
         self.fx.write(
             [
                 prompt(),
                 schema,
-                call("mcp__mytask__TaskCreate", content="契約"),
+                call("mcp__mytask__add_item", content="契約"),
                 *self.work(),
             ]
         )
@@ -1203,7 +1228,7 @@ class TaskPlanFirstTest(StopChecksTest):
         )
 
     def test_c6_tool_search_alone_does_not_count_as_an_upsert(self):
-        schema = call("ToolSearch", query="select:mcp__mytask__TaskCreate")
+        schema = call("ToolSearch", query="select:mcp__mytask__add_item")
         self.fx.write([prompt(), schema, *self.work()])
         self.assertBlocks(run_hook(self.fx, "編集しました。" + TAIL), "task-plan-first")
 
@@ -1216,7 +1241,7 @@ class TaskPlanFirstTest(StopChecksTest):
                 [
                     prompt(),
                     preparation,
-                    call("mcp__mytask__TaskCreate", content="依頼"),
+                    call("mcp__mytask__add_item", content="依頼"),
                     *self.work(),
                 ]
             )
@@ -1233,7 +1258,7 @@ class TaskPlanFirstTest(StopChecksTest):
             [
                 prompt(),
                 read(self.fx.repo_file("x.py")),
-                call("mcp__mytask__TaskCreate", content="依頼"),
+                call("mcp__mytask__add_item", content="依頼"),
                 *self.work(),
             ]
         )
@@ -1287,6 +1312,25 @@ class TaskLedgerDriftTest(StopChecksTest):
         self.fx.turn(say("整理しました"))
         proc = run_hook(self.fx, "この件は別タスクに切り出します。" + TAIL)
         self.assertNotWarned(proc, "task-ledger-drift")
+
+    def test_c7_a_ledger_bound_by_another_client_is_not_this_sessions(self):
+        self.fx.mytask_tasks(
+            [{"id": "1", "content": "契約 test を書く", "status": "pending"}], "codex"
+        )
+        self.fx.turn(say("整理しました"))
+        proc = run_hook(self.fx, "この件は別タスクに切り出します。" + TAIL)
+        self.assertWarnsFamily(proc, "task-ledger-drift")
+
+    def test_c7_a_ledger_the_service_cannot_read_counts_as_empty(self):
+        self.fx.task("契約 test を書く", status="in_progress")
+        self.fx.turn(say("整理しました"))
+        missing = os.path.join(self.fx.tmp, "absent", "mytask")
+        proc = run_hook(
+            self.fx,
+            "この件は別タスクに切り出します。" + TAIL,
+            env_extra={"MYTASK_BIN": missing},
+        )
+        self.assertWarnsFamily(proc, "task-ledger-drift")
 
 
 class RulingWithoutReadingTest(StopChecksTest):
@@ -2558,7 +2602,7 @@ class TurnMarkerTest(StopChecksTest):
 
 
 class PurityTest(StopChecksTest):
-    """C18: stdlib only, no sibling-hook import, no child process, deterministic output."""
+    """C18: stdlib only (mytask_host is loaded dynamically), no other sibling-hook import, no child process, deterministic output."""
 
     def source(self) -> str:
         with open(HOOK, encoding="utf-8") as stream:
