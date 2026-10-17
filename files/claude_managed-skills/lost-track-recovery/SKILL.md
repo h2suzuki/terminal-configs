@@ -15,7 +15,7 @@ Claude が lost track 状態 (現状を 1 文で restate しようとして desc
 1. **即座に作業を停止する**: 進行中の tool 呼び出しがあれば終わらせる。 新規 spawn / Edit / Write はしない。
 
 2. **外部ソースを順に読み直す**:
-   - **mytask** (mytask MCP の TaskList): 現在のタスク state と pending 承認待ち事項
+   - **mytask** (mytask MCP の get_ledger): 現在のタスク state と pending 承認待ち事項
    - `todos.md` がもしあれば: セッション跨ぎの大項目
    - **直近のユーザー指示** (current message と直前数 turn)
    - **元の依頼** (session 冒頭 / handoff 元の意図)

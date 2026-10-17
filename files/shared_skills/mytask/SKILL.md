@@ -42,25 +42,28 @@ when_to_use: TRIGGER when starting or resuming work, when the user adds, correct
 
 ## クライアントと操作
 
+### ledger
+
+- mytask は依頼と計画を ledger に記録する。会話や作業の開始時に `create_ledger(title)` を一度だけ呼び、返された `ledger_id` をその会話のあいだ使い続け、他のすべてのツールに渡す。
+- 会話の途中で新しい ledger を作らない。`ledger_id` が会話や hook の表示に見つからないときは、`list_ledgers()` から、この会話で作った ledger をタイトルと日時で選ぶ。他の会話の ledger や、単に最新の ledger を流用しない。該当がなければ `create_ledger` で作る。
+- サブエージェントや別セッションに同じ ledger を更新させるときは、`ledger_id` を依頼文で渡す。
+- 一定期間更新のない ledger は期限切れになる。期間は `create_ledger` の説明に書かれている。期限切れの通知を受けたら新しい ledger を作り、残作業を登録し直す。
+
 ### 項目番号
 
 - 親は `4`、子は `4-1`、孫は `4-1-2` のように、直属の親の番号へ `-連番` を追加する。兄弟ごとに 1 から採番し、完了・非表示になった番号も再利用せず、既存番号を振り直さない。
-- mytask MCP では返された自動採番 ID をそのまま項目番号として使う。子・孫は直属の親の ID を `parent` に指定し、本文の `#4` だけで親子関係を代用しない。訂正・計画変更を別項目に残す場合も、対象項目の子として登録する。
+- 返された自動採番 ID をそのまま項目番号として使う。子・孫は直属の親の ID を `parent` に指定し、本文の `#4` だけで親子関係を代用しない。訂正・計画変更を別項目に残す場合も、対象項目の子として登録する。
 
-### Claude Code
+### ツール
 
-mytask MCP を使う。Claude 標準の Task ツール (`TaskCreate`・`TodoWrite` など) は使わない。必要なら ToolSearch でツールを取得する。Skill の読み込みとツールの取得を済ませ、実作業のツールを呼ぶ前に依頼を登録・更新する。
+Claude Code と Codex で同じツールを使う。Claude 標準の Task ツール (`TaskCreate`・`TodoWrite` など) は使わない。Claude Code では必要なら ToolSearch でツールを取得し、Skill の読み込みとツールの取得を済ませてから、実作業のツールを呼ぶ前に依頼を登録・更新する。
 
-### Codex
+- `create_ledger(title)`：ledger を作り、`ledger_id` を返す。`title` には依頼の要約を書く。
+- `get_ledger(ledger_id, closed_limit?)`：未完了の項目を読む。`completed`・`cancelled`・`skipped` の閉じた履歴が必要なら `closed_limit=5` のように件数を指定する（最大100件）。未完了項目は省略されない。
+- `add_item(ledger_id, content, parent?)`：依頼や手順を登録する。子・孫など任意の深さで、直属の親の id を `parent` に渡す。応答は作成した項目だけ。
+- `update_item(ledger_id, id, status, owner?)`：状態を更新する。`in_progress` は一件で、新しく着手すると前の項目は `pending` に戻る。`delegated` は何件でもよく、自動で戻らない。`owner` には任せた相手 (サブエージェント名など) を書き、`delegated` の間だけ表示される。`cancelled` と `skipped` は `completed` と同じく既定の一覧から隠れる。応答は更新した項目と自動変更された ID だけ。
+- `list_ledgers(limit?)`：最近更新された ledger を一覧する。失った `ledger_id` を探すときだけ使う。
+- 本文の編集・削除はできない。訂正や計画変更は元の id を参照する新しい項目に明記する。取り消した作業を実施済みとして報告しない。
+- ledger は mytask サーバーの保存領域に置かれ、リポジトリにはコミットしない。完了項目は保存したまま既定の一覧から隠す。
 
-mytask MCP の `TaskList`、`TaskCreate`、`TaskUpdate` を使う。Claude Code 固有の ToolSearch は前提にしない。
-
-### mytask MCP
-
-- `TaskList()`：未完了の項目を読む。`completed`・`cancelled`・`skipped` の閉じた履歴が必要なら `TaskList(completed_limit=5)` のように件数を指定する（最大100件）。未完了項目は省略されない。
-- `TaskCreate(content, parent?, activeForm?)`：依頼や手順を登録する。子・孫など任意の深さで、直属の親の id を `parent` に渡す。応答は作成した項目だけ。
-- `TaskUpdate(id, status, owner?)`：状態を更新する。`in_progress` は一件で、新しく着手すると前の項目は `pending` に戻る。`delegated` は何件でもよく、自動で戻らない。`owner` には任せた相手 (サブエージェント名など) を書き、`delegated` の間だけ一覧に表示される。`cancelled` と `skipped` は `completed` と同じく既定の一覧から隠れる。応答は更新した項目と自動変更された ID だけ。
-- 現在の MCP は本文の編集・削除を提供しない。訂正や計画変更は元の id を参照する新しい項目に明記する。取り消した作業を実施済みとして報告しない。
-- 保存先はセッション／スレッドごとのローカル領域で、コミットしない。完了項目は保存したまま既定の一覧から隠す。
-
-ツールを利用できない場合は、依頼と計画を本文または既存の作業メモで保持して作業を続ける。MCP に保存したとは主張しない。Claude 側で court 汚染の警告が出た場合は、警告を伝えてセッションのリセットを案内する。
+ツールを利用できない場合は、依頼と計画を本文または既存の作業メモで保持して作業を続ける。MCP に保存したとは主張しない。
