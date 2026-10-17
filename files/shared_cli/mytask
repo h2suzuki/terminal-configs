@@ -27,9 +27,8 @@ Item = dict[str, Any]
 Ledger = dict[str, Any]
 Output = tuple[str, dict[str, Any]]
 
-VERSION = "2.0.0"
-MODERN_VERSION = "2026-07-28"
-LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+VERSION = "3.0.0"
+PROTOCOL_VERSION = "2026-07-28"
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
@@ -763,7 +762,7 @@ def _ledger_json(ledger: Ledger) -> str:
 
 def _discover(params: dict[str, Any]) -> dict[str, Any]:
     return {
-        "supportedVersions": [MODERN_VERSION],
+        "supportedVersions": [PROTOCOL_VERSION],
         "capabilities": CAPABILITIES,
         "instructions": _instructions(),
     }
@@ -892,114 +891,80 @@ METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
-class Server:
-    """Protocol state of one stdio process: which era it serves and what it announced."""
+def _check_meta(meta: dict[str, Any]) -> None:
+    if META_VERSION not in meta:
+        # Naming the version lets an initialize-era client tell its user why it failed.
+        raise RpcError(
+            -32602,
+            f"Invalid params: missing required _meta '{META_VERSION}'; "
+            f"this server supports only MCP {PROTOCOL_VERSION}",
+            {"supported": [PROTOCOL_VERSION]},
+        )
+    version = meta[META_VERSION]
+    if version != PROTOCOL_VERSION:
+        data = {"supported": [PROTOCOL_VERSION], "requested": version}
+        raise RpcError(-32022, "Unsupported protocol version", data)
+    if not isinstance(meta.get(META_CAPABILITIES), dict):
+        raise RpcError(
+            -32602, f"Invalid params: _meta must include '{META_CAPABILITIES}'"
+        )
 
-    def __init__(self) -> None:
-        self.legacy_version: str | None = None
-        self.announced: set[str] = set()
 
-    def handle(self, message: object) -> dict[str, Any] | None:
-        """Answer one parsed JSON-RPC message; notifications get no answer."""
-        if (
-            not isinstance(message, dict)
-            or "id" not in message
-            or "method" not in message
-        ):
-            return None
-        response: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
-        try:
-            response["result"] = self._result(message)
-        except RpcError as error:
-            body: dict[str, Any] = {"code": error.code, "message": error.message}
-            if error.data is not None:
-                body["data"] = error.data
-            response["error"] = body
-        except Exception as error:
-            print(f"mytask: internal error: {error!r}", file=sys.stderr, flush=True)
-            response["error"] = {"code": -32603, "message": "Internal error"}
-        return response
+def _envelope(result: dict[str, Any], method: str) -> dict[str, Any]:
+    hints = CACHE_HINTS.get(method)
+    cache = {"ttlMs": hints[0], "cacheScope": hints[1]} if hints else {}
+    return {
+        "resultType": "complete",
+        **result,
+        **cache,
+        "_meta": {META_SERVER_INFO: SERVER_INFO},
+    }
 
-    def _announce(self, era: str, version: str) -> None:
-        if era not in self.announced:
-            self.announced.add(era)
-            print(
-                f"mytask: serving {era} protocol {version}", file=sys.stderr, flush=True
-            )
 
-    def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
-        requested = params.get("protocolVersion")
-        version = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0]
-        self.legacy_version = version
-        self._announce("legacy", version)
-        return {
-            "protocolVersion": version,
-            "capabilities": CAPABILITIES,
-            "serverInfo": SERVER_INFO,
-            "instructions": _instructions(),
-        }
+def _result(message: dict[str, Any]) -> dict[str, Any]:
+    method = message["method"]
+    if not isinstance(method, str):
+        raise RpcError(-32600, "Invalid Request")
+    params = message.get("params")
+    params = params if isinstance(params, dict) else {}
+    meta = params.get("_meta")
+    _check_meta(meta if isinstance(meta, dict) else {})
+    if method not in METHODS:
+        raise RpcError(-32601, "Method not found")
+    try:
+        result = METHODS[method](params)
+    except ResourceNotFound as error:
+        data = {"uri": error.uri, "reason": error.reason}
+        raise RpcError(-32602, "Resource not found", data) from error
+    return _envelope(result, method)
 
-    def _accept_modern(self, meta: dict[str, Any]) -> None:
-        version = meta[META_VERSION]
-        if version != MODERN_VERSION:
-            data = {"supported": [MODERN_VERSION], "requested": version}
-            raise RpcError(-32022, "Unsupported protocol version", data)
-        if not isinstance(meta.get(META_CAPABILITIES), dict):
-            raise RpcError(
-                -32602, f"Invalid params: _meta must include '{META_CAPABILITIES}'"
-            )
-        self._announce("modern", MODERN_VERSION)
 
-    @staticmethod
-    def _modern(result: dict[str, Any], method: str) -> dict[str, Any]:
-        hints = CACHE_HINTS.get(method)
-        cache = {"ttlMs": hints[0], "cacheScope": hints[1]} if hints else {}
-        return {
-            "resultType": "complete",
-            **result,
-            **cache,
-            "_meta": {META_SERVER_INFO: SERVER_INFO},
-        }
-
-    def _result(self, message: dict[str, Any]) -> dict[str, Any]:
-        method = message["method"]
-        if not isinstance(method, str):
-            raise RpcError(-32600, "Invalid Request")
-        params = message.get("params")
-        params = params if isinstance(params, dict) else {}
-        meta = params.get("_meta")
-        meta = meta if isinstance(meta, dict) else {}
-        modern = META_VERSION in meta
-        if method == "initialize":
-            return self._initialize(params)
-        if method == "ping":
-            return self._modern({}, method) if modern else {}
-        if modern:
-            self._accept_modern(meta)
-        elif self.legacy_version is None:
-            raise RpcError(
-                -32602, f"Invalid params: missing required _meta '{META_VERSION}'"
-            )
-        if method not in METHODS or (method == "server/discover" and not modern):
-            raise RpcError(-32601, "Method not found")
-        try:
-            result = METHODS[method](params)
-        except ResourceNotFound as error:
-            code = -32602 if modern else -32002
-            data = {"uri": error.uri, "reason": error.reason}
-            raise RpcError(code, "Resource not found", data) from error
-        return self._modern(result, method) if modern else result
+def handle(message: object) -> dict[str, Any] | None:
+    """Answer one parsed JSON-RPC message; notifications get no answer."""
+    if not isinstance(message, dict) or "id" not in message or "method" not in message:
+        return None
+    response: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
+    try:
+        response["result"] = _result(message)
+    except RpcError as error:
+        body: dict[str, Any] = {"code": error.code, "message": error.message}
+        if error.data is not None:
+            body["data"] = error.data
+        response["error"] = body
+    except Exception as error:
+        print(f"mytask: internal error: {error!r}", file=sys.stderr, flush=True)
+        response["error"] = {"code": -32603, "message": "Internal error"}
+    return response
 
 
 def serve(stdin: TextIO, stdout: TextIO) -> None:
     """Process newline-delimited JSON-RPC until EOF."""
-    server = Server()
     for line in stdin:
         try:
             message = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        response = server.handle(message)
+        response = handle(message)
         if response is not None:
             stdout.write(json.dumps(response) + "\n")
             stdout.flush()
@@ -1012,7 +977,7 @@ TEST_META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 SERVER_INFO_META = {
-    "io.modelcontextprotocol/serverInfo": {"name": "mytask", "version": "2.0.0"}
+    "io.modelcontextprotocol/serverInfo": {"name": "mytask", "version": "3.0.0"}
 }
 TOOL_NAMES = ["create_ledger", "add_item", "update_item", "get_ledger", "list_ledgers"]
 EXPECTED_PLAN = (
@@ -1765,7 +1730,6 @@ class ServerCase(LedgerCase):
         super().setUp()
         self.stderr = io.StringIO()
         self.enterContext(contextlib.redirect_stderr(self.stderr))
-        self.server = Server()
 
     def rpc(self, method, params, request_id=7):
         message = {
@@ -1774,24 +1738,13 @@ class ServerCase(LedgerCase):
             "method": method,
             "params": params,
         }
-        response = self.server.handle(message)
+        response = handle(message)
         assert response is not None
         self.assertEqual(response["id"], request_id)
         return response
 
-    def modern(self, method, **params):
+    def request(self, method, **params):
         return self.rpc(method, {**params, "_meta": TEST_META})
-
-    def legacy(self, method, **params):
-        return self.rpc(method, params)
-
-    def initialize(self, version="2025-11-25"):
-        params = {
-            "protocolVersion": version,
-            "capabilities": {},
-            "clientInfo": {"name": "t"},
-        }
-        return self.result(self.legacy("initialize", **params))
 
     def result(self, response) -> dict:
         self.assertNotIn("error", response, response)
@@ -1804,7 +1757,7 @@ class ServerCase(LedgerCase):
 
 class ResourcesTest(ServerCase):
     def test_template_list(self):
-        result = self.result(self.modern("resources/templates/list"))
+        result = self.result(self.request("resources/templates/list"))
         self.assertEqual(len(result["resourceTemplates"]), 1)
         template = result["resourceTemplates"][0]
         self.assertEqual(
@@ -1826,7 +1779,7 @@ class ResourcesTest(ServerCase):
         for number in range(52):
             self.advance(seconds=1)
             ids.append(self.new_ledger(f"L{number}"))
-        resources = self.result(self.modern("resources/list"))["resources"]
+        resources = self.result(self.request("resources/list"))["resources"]
         self.assertEqual(len(resources), 50)
         self.assertEqual([r["name"] for r in resources], ids[::-1][:50])
         self.assertNotIn(stale, [r["name"] for r in resources])
@@ -1846,7 +1799,7 @@ class ResourcesTest(ServerCase):
         self.add(ledger_id, "子", "1")
         self.update(ledger_id, "1-1", "completed")
         uri = f"mytask://ledger/{ledger_id}"
-        result = self.result(self.modern("resources/read", uri=uri))
+        result = self.result(self.request("resources/read", uri=uri))
         self.assertEqual(len(result["contents"]), 1)
         content = result["contents"][0]
         self.assertEqual(
@@ -1856,7 +1809,7 @@ class ResourcesTest(ServerCase):
         self.assertIn("日本語の計画", content["text"])
         self.assertEqual(len(json.loads(content["text"])["items"]), 2)
 
-    def test_read_failures_use_the_era_specific_not_found_code(self):
+    def test_read_failures_are_invalid_params_with_the_reason(self):
         self.set_ttl("1")
         expired = self.new_ledger()
         self.advance(days=2)
@@ -1868,23 +1821,19 @@ class ResourcesTest(ServerCase):
             ("file:///etc/passwd", "unknown"),
             (f"mytask://other/{UNKNOWN_HANDLE}", "unknown"),
         ]
-        for era, code in (("modern", -32602), ("legacy", -32002)):
-            if era == "legacy":
-                self.initialize()
-            send = self.modern if era == "modern" else self.legacy
-            for uri, reason in cases:
-                with self.subTest(era=era, uri=uri):
-                    error = self.failure(send("resources/read", uri=uri))
-                    self.assertEqual(error["code"], code)
-                    self.assertEqual(error["message"], "Resource not found")
-                    self.assertEqual(error["data"], {"uri": uri, "reason": reason})
-        self.assertEqual(self.failure(self.legacy("resources/read"))["code"], -32602)
+        for uri, reason in cases:
+            with self.subTest(uri=uri):
+                error = self.failure(self.request("resources/read", uri=uri))
+                self.assertEqual(error["code"], -32602)
+                self.assertEqual(error["message"], "Resource not found")
+                self.assertEqual(error["data"], {"uri": uri, "reason": reason})
+        self.assertEqual(self.failure(self.request("resources/read"))["code"], -32602)
 
 
 class PromptsTest(ServerCase):
     def test_list(self):
         prompts = {
-            p["name"]: p for p in self.result(self.modern("prompts/list"))["prompts"]
+            p["name"]: p for p in self.result(self.request("prompts/list"))["prompts"]
         }
         self.assertEqual(list(prompts), ["plan", "review"])
         self.assertEqual(prompts["plan"]["title"], "Plan with mytask")
@@ -1896,7 +1845,7 @@ class PromptsTest(ServerCase):
         )
 
     def test_plan_is_one_japanese_user_message(self):
-        result = self.result(self.modern("prompts/get", name="plan"))
+        result = self.result(self.request("prompts/get", name="plan"))
         self.assertEqual(len(result["messages"]), 1)
         message = result["messages"][0]
         self.assertEqual(message["role"], "user")
@@ -1907,7 +1856,7 @@ class PromptsTest(ServerCase):
         ledger_id = self.new_ledger("Review me")
         self.add(ledger_id, "A")
         result = self.result(
-            self.modern(
+            self.request(
                 "prompts/get", name="review", arguments={"ledger_id": ledger_id}
             )
         )
@@ -1937,14 +1886,14 @@ class PromptsTest(ServerCase):
         ]
         for params, reason in cases:
             with self.subTest(params=params):
-                error = self.failure(self.modern("prompts/get", **params))
+                error = self.failure(self.request("prompts/get", **params))
                 self.assertEqual(error["code"], -32602)
                 if reason:
                     self.assertEqual(error["data"]["reason"], reason)
 
 
 class ProtocolTest(ServerCase):
-    def test_modern_results_carry_the_required_fields(self):
+    def test_results_carry_the_required_fields(self):
         """Spec versioning and caching: resultType, serverInfo, ttlMs, cacheScope."""
         ledger_id = self.new_ledger()
         uri = f"mytask://ledger/{ledger_id}"
@@ -1957,11 +1906,10 @@ class ProtocolTest(ServerCase):
             ("resources/read", {"uri": uri}, (0, "private")),
             ("tools/call", {"name": "list_ledgers", "arguments": {}}, None),
             ("prompts/get", {"name": "plan"}, None),
-            ("ping", {}, None),
         ]
         for method, params, cache in calls:
             with self.subTest(method=method):
-                result = self.result(self.modern(method, **params))
+                result = self.result(self.request(method, **params))
                 self.assertEqual(result["resultType"], "complete")
                 self.assertEqual(result["_meta"], SERVER_INFO_META)
                 if cache is None:
@@ -1971,15 +1919,13 @@ class ProtocolTest(ServerCase):
                     self.assertEqual((result["ttlMs"], result["cacheScope"]), cache)
 
     def test_server_discover(self):
-        result = self.result(self.modern("server/discover"))
+        result = self.result(self.request("server/discover"))
         self.assertEqual(result["supportedVersions"], ["2026-07-28"])
         self.assertEqual(
             result["capabilities"], {"tools": {}, "resources": {}, "prompts": {}}
         )
-        self.initialize()
-        self.assertEqual(self.failure(self.legacy("server/discover"))["code"], -32601)
 
-    def test_unsupported_modern_version_is_rejected_with_supported_list(self):
+    def test_unsupported_version_is_rejected_with_supported_list(self):
         for requested in ("2025-11-25", "2099-01-01", 5, None):
             with self.subTest(requested=requested):
                 meta = {
@@ -1993,112 +1939,61 @@ class ProtocolTest(ServerCase):
                     error["data"], {"supported": ["2026-07-28"], "requested": requested}
                 )
 
-    def test_modern_request_without_client_capabilities_is_invalid_params(self):
+    def test_request_without_client_capabilities_is_invalid_params(self):
         meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
         self.assertEqual(
             self.failure(self.rpc("tools/list", {"_meta": meta}))["code"], -32602
         )
 
-    def test_request_without_meta_or_initialize_is_rejected_except_ping(self):
-        for method in (
-            "tools/list",
-            "tools/call",
-            "resources/list",
-            "prompts/list",
-            "server/discover",
-            "nope",
-        ):
-            with self.subTest(method=method):
-                error = self.failure(self.legacy(method))
-                self.assertEqual(error["code"], -32602)
-                self.assertIn("_meta", error["message"])
-        self.assertEqual(self.result(self.legacy("ping")), {})
-        self.assertEqual(self.failure(self.rpc("tools/list", "junk"))["code"], -32602)
-
-    def test_initialize_negotiates_a_legacy_version(self):
-        for requested, expected in [
-            ("2025-11-25", "2025-11-25"),
-            ("2025-06-18", "2025-06-18"),
-            ("2025-03-26", "2025-03-26"),
-            ("2024-11-05", "2024-11-05"),
-            ("2026-07-28", "2025-11-25"),
-            ("1999-01-01", "2025-11-25"),
-            (None, "2025-11-25"),
-        ]:
-            with self.subTest(requested=requested):
-                result = self.initialize(requested)
-                self.assertEqual(result["protocolVersion"], expected)
-                self.assertEqual(
-                    result["capabilities"],
-                    {"tools": {}, "resources": {}, "prompts": {}},
-                )
-                self.assertEqual(
-                    result["serverInfo"], {"name": "mytask", "version": "2.0.0"}
-                )
-                self.assertIn("create_ledger", result["instructions"])
-                self.assertNotIn("resultType", result)
-
-    def test_legacy_requests_after_initialize_have_plain_result_shapes(self):
-        self.initialize()
-        ledger_id = self.new_ledger()
-        calls = [
-            ("tools/list", {}),
-            ("prompts/list", {}),
-            ("resources/list", {}),
-            ("resources/templates/list", {}),
-            ("resources/read", {"uri": f"mytask://ledger/{ledger_id}"}),
-            (
-                "tools/call",
-                {"name": "get_ledger", "arguments": {"ledger_id": ledger_id}},
-            ),
-            ("prompts/get", {"name": "plan"}),
+    def test_request_without_protocol_version_names_the_supported_one(self):
+        """Spec versioning: a modern-only server names its versions, even to initialize."""
+        old_initialize = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"},
+        }
+        cases = [
+            ("initialize", old_initialize),
             ("ping", {}),
+            ("tools/list", {}),
+            ("tools/call", {}),
+            ("resources/list", {}),
+            ("prompts/list", {}),
+            ("server/discover", {}),
+            ("nope", {}),
+            ("tools/list", "junk"),
         ]
-        for method, params in calls:
-            with self.subTest(method=method):
-                result = self.result(self.legacy(method, **params))
-                self.assertTrue(
-                    {"resultType", "ttlMs", "cacheScope", "_meta"}.isdisjoint(result)
-                )
-        self.assertIn("resultType", self.result(self.modern("tools/list")))
+        for method, params in cases:
+            with self.subTest(method=method, params=params):
+                error = self.failure(self.rpc(method, params))
+                self.assertEqual(error["code"], -32602)
+                self.assertIn("2026-07-28", error["message"])
+                self.assertEqual(error["data"], {"supported": ["2026-07-28"]})
 
     def test_notifications_and_stray_messages_are_never_answered(self):
-        for method in (
-            "notifications/initialized",
-            "notifications/cancelled",
-            "tools/list",
-            "ping",
-        ):
+        for method in ("notifications/cancelled", "tools/list"):
             for params in ({}, {"_meta": TEST_META}):
                 message = {"jsonrpc": "2.0", "method": method, "params": params}
-                self.assertIsNone(self.server.handle(message))
-        self.assertIsNone(self.server.handle({"jsonrpc": "2.0", "id": 3, "result": {}}))
+                self.assertIsNone(handle(message))
+        self.assertIsNone(handle({"jsonrpc": "2.0", "id": 3, "result": {}}))
         for junk in (None, [], "x", 3):
-            self.assertIsNone(self.server.handle(junk))
+            self.assertIsNone(handle(junk))
 
-    def test_unknown_methods_are_method_not_found_in_both_eras(self):
-        self.assertEqual(self.failure(self.modern("tasks/list"))["code"], -32601)
-        self.initialize()
-        self.assertEqual(
-            self.failure(self.legacy("completion/complete"))["code"], -32601
-        )
-
-    def test_each_era_is_logged_once_to_stderr(self):
-        self.modern("tools/list")
-        self.modern("tools/list")
-        self.initialize("2025-06-18")
-        self.legacy("tools/list")
-        self.assertEqual(
-            self.stderr.getvalue().splitlines(),
-            [
-                "mytask: serving modern protocol 2026-07-28",
-                "mytask: serving legacy protocol 2025-06-18",
-            ],
-        )
+    def test_unknown_and_removed_methods_are_method_not_found(self):
+        """2026-07-28 removed initialize, ping and logging/setLevel."""
+        for method in (
+            "tasks/list",
+            "completion/complete",
+            "initialize",
+            "ping",
+            "logging/setLevel",
+        ):
+            with self.subTest(method=method):
+                self.assertEqual(self.failure(self.request(method))["code"], -32601)
 
     def test_instructions_fit_the_client_limit_and_lead_with_the_contract(self):
         self.set_ttl("45")
-        text = self.initialize()["instructions"]
+        text = self.result(self.request("server/discover"))["instructions"]
         self.assertLessEqual(len(text), 4096)
         head = text[:512]
         for phrase in ("create_ledger", "ledger_id", "list_ledgers", "never adopt"):
@@ -2112,12 +2007,10 @@ class ProtocolTest(ServerCase):
         ):
             self.assertIn(phrase, text)
         self.assertIn("45 days", text)
-        discovered = self.result(self.modern("server/discover"))["instructions"]
-        self.assertEqual(discovered, text)
 
     def test_tools_list_declares_schemas_and_annotations(self):
         self.set_ttl("45")
-        tools = self.result(self.modern("tools/list"))["tools"]
+        tools = self.result(self.request("tools/list"))["tools"]
         self.assertEqual([tool["name"] for tool in tools], TOOL_NAMES)
         hints = {
             "create_ledger": (False, False),
@@ -2193,11 +2086,13 @@ class ProtocolTest(ServerCase):
             self.assertIn(phrase, description)
 
     def test_unknown_tool_name_is_an_rpc_error(self):
-        error = self.failure(self.modern("tools/call", name="TaskList", arguments={}))
+        error = self.failure(
+            self.request("tools/call", name="no_such_tool", arguments={})
+        )
         self.assertEqual(error["code"], -32602)
 
-    def test_usage_error_for_removed_client_flag(self):
-        for argv in (["--client", "codex"], ["--nope"]):
+    def test_any_argument_but_selftest_is_a_usage_error(self):
+        for argv in (["--nope"], ["--selftest", "extra"]):
             with self.subTest(argv=argv):
                 self.assertEqual(_main(argv), 2)
         self.assertIn("Usage: mytask", self.stderr.getvalue())
@@ -2245,16 +2140,11 @@ class ServerProcess:
         self.stdin.write(line + "\n")
         self.stdin.flush()
 
-    def notify(self, method: str, params: dict | None = None) -> None:
-        self.write(
-            json.dumps({"jsonrpc": "2.0", "method": method, "params": params or {}})
-        )
-
     def request(
-        self, method: str, params: dict | None = None, modern: bool = True
+        self, method: str, params: dict | None = None, meta: dict | None = TEST_META
     ) -> dict:
         self.last_id += 1
-        body = {**(params or {}), **({"_meta": TEST_META} if modern else {})}
+        body = {**(params or {}), **({"_meta": meta} if meta is not None else {})}
         message = {
             "jsonrpc": "2.0",
             "id": self.last_id,
@@ -2268,18 +2158,17 @@ class ServerProcess:
         assert response["id"] == self.last_id, response
         return response
 
-    def tool(self, name: str, modern: bool = True, **arguments) -> dict:
-        response = self.request(
-            "tools/call", {"name": name, "arguments": arguments}, modern
-        )
-        return response["result"]
+    def tool(self, name: str, **arguments) -> dict:
+        return self.request("tools/call", {"name": name, "arguments": arguments})[
+            "result"
+        ]
 
 
 class EndToEndTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state"
 
-    def assert_modern(self, response, cache=None):
+    def assert_complete(self, response, cache=None):
         self.assertNotIn("error", response)
         result = response["result"]
         self.assertEqual(result["resultType"], "complete")
@@ -2290,15 +2179,17 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual((result["ttlMs"], result["cacheScope"]), cache)
         return result
 
-    def test_modern_sequence(self):
+    def test_sequence(self):
         with ServerProcess(self.home) as server:
-            discover = self.assert_modern(
+            discover = self.assert_complete(
                 server.request("server/discover"), (300000, "public")
             )
             self.assertEqual(discover["supportedVersions"], ["2026-07-28"])
-            tools = self.assert_modern(server.request("tools/list"), (300000, "public"))
+            tools = self.assert_complete(
+                server.request("tools/list"), (300000, "public")
+            )
             self.assertEqual([tool["name"] for tool in tools["tools"]], TOOL_NAMES)
-            created = self.assert_modern(
+            created = self.assert_complete(
                 server.request(
                     "tools/call",
                     {"name": "create_ledger", "arguments": {"title": "E2E"}},
@@ -2306,20 +2197,20 @@ class EndToEndTest(unittest.TestCase):
             )
             ledger_id = created["structuredContent"]["ledger_id"]
             self.assertRegex(ledger_id, r"\Aldg_[A-Za-z0-9_-]{22}\Z")
-            added = self.assert_modern(
+            added = self.assert_complete(
                 server.request(
                     "tools/call",
                     {
                         "name": "add_item",
                         "arguments": {
                             "ledger_id": ledger_id,
-                            "content": "日本語 ✅ 済",
+                            "content": "日本語 ✅ 済",
                         },
                     },
                 )
             )
             self.assertFalse(added["isError"])
-            read = self.assert_modern(
+            read = self.assert_complete(
                 server.request(
                     "resources/read", {"uri": f"mytask://ledger/{ledger_id}"}
                 ),
@@ -2328,78 +2219,47 @@ class EndToEndTest(unittest.TestCase):
             ledger = json.loads(read["contents"][0]["text"])
             self.assertEqual(ledger["title"], "E2E")
             self.assertEqual(
-                [item["content"] for item in ledger["items"]], ["日本語 ✅ 済"]
+                [item["content"] for item in ledger["items"]], ["日本語 ✅ 済"]
             )
             self.assertTrue(
                 all(line.isascii() and line.count("\n") == 1 for line in server.lines)
             )
         self.assertEqual(server.returncode, 0)
         self.assertEqual(server.leftover, "")
-        self.assertEqual(server.stderr, "mytask: serving modern protocol 2026-07-28\n")
+        self.assertEqual(server.stderr, "")
 
-    def test_legacy_sequence(self):
+    def test_initialize_is_rejected_with_the_supported_version_and_server_survives(
+        self,
+    ):
         with ServerProcess(self.home) as server:
-            init = server.request(
-                "initialize",
-                {
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "t", "version": "1"},
-                },
-                modern=False,
-            )["result"]
-            self.assertEqual(init["protocolVersion"], "2025-06-18")
-            server.notify("notifications/initialized")
-            tools = server.request("tools/list", modern=False)["result"]
-            self.assertEqual([tool["name"] for tool in tools["tools"]], TOOL_NAMES)
-            self.assertTrue(
-                {"resultType", "ttlMs", "cacheScope", "_meta"}.isdisjoint(tools)
-            )
-            created = server.tool("create_ledger", modern=False, title="Legacy")
-            self.assertFalse(created["isError"])
-            self.assertTrue({"resultType", "_meta"}.isdisjoint(created))
-            ledger_id = created["structuredContent"]["ledger_id"]
-            fetched = server.tool("get_ledger", modern=False, ledger_id=ledger_id)
-            self.assertEqual(fetched["structuredContent"]["title"], "Legacy")
-            missing = server.request(
-                "resources/read",
-                {"uri": f"mytask://ledger/ldg_{'B' * 22}"},
-                modern=False,
-            )
-            self.assertEqual(missing["error"]["code"], -32002)
-        self.assertEqual(server.leftover, "")
-        self.assertEqual(server.stderr, "mytask: serving legacy protocol 2025-06-18\n")
-
-    def test_unsupported_modern_version_returns_supported_versions(self):
-        with ServerProcess(self.home) as server:
-            server.last_id += 1
-            message = {
-                "jsonrpc": "2.0",
-                "id": server.last_id,
-                "method": "tools/list",
-                "params": {
-                    "_meta": {
-                        **TEST_META,
-                        "io.modelcontextprotocol/protocolVersion": "2025-11-25",
-                    }
-                },
+            params = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "1"},
             }
-            server.write(json.dumps(message))
-            error = json.loads(server.stdout.readline())["error"]
+            error = server.request("initialize", params, meta=None)["error"]
+            self.assertEqual(error["code"], -32602)
+            self.assertIn("2026-07-28", error["message"])
+            self.assertEqual(error["data"], {"supported": ["2026-07-28"]})
+            server.write("not json")
+            server.write("[]")
+            tools = server.request("tools/list")["result"]
+            self.assertEqual(tools["resultType"], "complete")
+        self.assertEqual(server.returncode, 0)
+        self.assertEqual(server.leftover, "")
+
+    def test_unsupported_version_returns_supported_versions(self):
+        with ServerProcess(self.home) as server:
+            meta = {
+                **TEST_META,
+                "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+            }
+            error = server.request("tools/list", meta=meta)["error"]
             self.assertEqual(error["code"], -32022)
             self.assertEqual(
                 error["data"], {"supported": ["2026-07-28"], "requested": "2025-11-25"}
             )
         self.assertEqual(server.returncode, 0)
-
-    def test_request_without_meta_or_initialize_is_rejected_and_server_survives(self):
-        with ServerProcess(self.home) as server:
-            error = server.request("tools/list", modern=False)["error"]
-            self.assertEqual(error["code"], -32602)
-            self.assertEqual(server.request("ping", modern=False)["result"], {})
-            server.write("not json")
-            server.write("[]")
-            self.assertEqual(server.request("ping")["result"]["resultType"], "complete")
 
     def test_separate_processes_share_ledgers_through_storage(self):
         with ServerProcess(self.home) as first, ServerProcess(self.home) as second:
