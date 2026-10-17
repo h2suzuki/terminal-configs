@@ -1,30 +1,56 @@
 #!/usr/bin/env python3
-"""Serve session-local work items through a small stdlib-only MCP server."""
+"""Serve stateless work ledgers through a small stdlib-only MCP server."""
 
 from __future__ import annotations
 
-import glob
+import base64
+import contextlib
+import fcntl
 import io
 import json
 import os
 import re
-import shutil
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
-from contextvars import ContextVar
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TextIO, cast
+from typing import Any, TextIO, cast
 from unittest import mock
 
-Task = dict[str, object]
+Item = dict[str, Any]
+Ledger = dict[str, Any]
+Output = tuple[str, dict[str, Any]]
 
-VERSION = "1.6.0"
-CLIENT = "claude"
-CODEX_THREAD: ContextVar[str | None] = ContextVar("codex_thread", default=None)
-DEFAULT_PROTOCOL_VERSION = "2025-11-25"
+VERSION = "2.0.0"
+MODERN_VERSION = "2026-07-28"
+LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+SERVER_INFO = {"name": "mytask", "version": VERSION}
+CAPABILITIES: dict[str, dict[str, Any]] = {"tools": {}, "resources": {}, "prompts": {}}
+LIST_HINTS = (300000, "public")
+READ_HINTS = (0, "private")
+CACHE_HINTS = {
+    "server/discover": LIST_HINTS,
+    "tools/list": LIST_HINTS,
+    "prompts/list": LIST_HINTS,
+    "resources/templates/list": LIST_HINTS,
+    "resources/list": READ_HINTS,
+    "resources/read": READ_HINTS,
+}
+DEFAULT_TTL_DAYS = 90
+TOMBSTONE_DAYS = 365
+SECONDS_PER_DAY = 86400
+RESOURCE_LIMIT = 50
+RESOURCE_PREFIX = "mytask://ledger/"
+JSON_MIME = "application/json"
 TIME_FORMAT = "%Y-%m-%d %H:%M"
 STATUSES = (
     "pending",
@@ -45,875 +71,2378 @@ EMOJI = {
     "cancelled": "✖️",
     "skipped": "⏭️",
 }
-TASK_ID = re.compile(r"^[0-9]+(?:-[0-9]+)*$")
-SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+ITEM_KEYS = (
+    "id",
+    "content",
+    "status",
+    "parent",
+    "owner",
+    "created_at",
+    "updated_at",
+    "completed_at",
+)
+HANDLE = re.compile(r"ldg_[A-Za-z0-9_-]{22}")
 
-TOOLS = [
-    {
-        "name": "TaskList",
-        "description": "List unfinished session work items in ID order. completed_limit optionally adds the most recently closed (completed, cancelled, or skipped) items (default 0, maximum 100). Runs a court-bug contamination check and prepends a warning if the session transcript looks contaminated (#64108).",
-        "inputSchema": {"type": "object", "properties": {"completed_limit": {"type": "integer", "minimum": 0, "maximum": 100, "default": 0}}, "additionalProperties": False},
-    },
-    {
-        "name": "TaskCreate",
-        "description": "Add a work item (status pending). Use `parent` (any existing task id) for hierarchical numbering: 4 -> 4-1 -> 4-1-2. Returns only the created item with its automatically assigned ID.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "content": {"type": "string"},
-                "activeForm": {"type": "string"},
-                "parent": {"type": "string"},
-            },
-            "required": ["content"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "TaskUpdate",
-        "description": "Update a work item's status and return only that item plus any auto-demoted IDs. Keep exactly one in_progress at a time (TodoWrite semantics): starting a new item auto-demotes the previous in_progress to pending. Use delegated for items a subagent or another session is working on; any number may be delegated and they are never auto-demoted. `owner` names the delegate (only kept while delegated). Use cancelled for items no longer needed, and skipped for items deliberately left undone with no plan to resume; both close the item like completed.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "id": {"type": "string"},
-                "status": {"type": "string", "enum": list(STATUSES)},
-                "owner": {"type": "string"},
-            },
-            "required": ["id", "status"],
-            "additionalProperties": False,
-        },
-    },
-]
+INSTRUCTIONS = (
+    "mytask keeps work ledgers: the user's requests, the steps planned for them, and "
+    "each step's status. Call create_ledger once when work starts and keep the returned "
+    "ledger_id for the whole conversation; pass it to add_item, update_item and "
+    "get_ledger. If you lose it, call list_ledgers and pick the ledger this conversation "
+    "created (match title and time); never adopt another conversation's ledger. "
+    "If your client provides a mytask skill, read it before planning. Record requests, "
+    "additions and corrections as items; split large requests into child items with "
+    "parent; review the plan against the request when facts change. Keep one item "
+    "in_progress; use delegated for work handed to another agent (owner names it), "
+    "blocked for external waits, completed only after verifying the result, cancelled "
+    "for work no longer needed, skipped for work deliberately left undone. Items cannot "
+    "be edited or deleted: record a correction as a new child item."
+)
+PLAN_PROMPT = (
+    "この会話の依頼を mytask の ledger に記録して計画を立てる。\n"
+    "1. この会話で使っている ledger_id があればそれを使い、なければ "
+    "create_ledger(title=依頼の要約) で作る。\n"
+    "2. 依頼の目的・成果物・制約・完了条件を項目にする。既存項目と重複させない。"
+    "追加・訂正は対象項目の子として記録する。\n"
+    "3. 大きな依頼は、実行・検証できる単位の子項目 (parent を指定) に分ける。"
+    "調査・変更・検証・引き渡しを含め、順序と依存を明らかにする。\n"
+    "4. 計画を依頼と照合する: 各要求に手順と確認方法があるか、"
+    "不要な作業・抜け・重複・依存の逆転がないか。\n"
+    "5. 着手する項目を in_progress にしてから作業を始める。"
+)
+REVIEW_PROMPT = (
+    "この ledger の計画を、依頼と照らして見直す。\n"
+    "- 各要求に、それを満たす手順と確認方法があるか。\n"
+    "- 不要な作業、抜け、重複、依存関係の逆転がないか。\n"
+    "- 想定が外れた手順を惰性で続けていないか。\n"
+    "- 完了条件に達しているか。残った作業を報告から落としていないか。\n"
+    "見直した結果を add_item / update_item で反映してから次の作業へ進む。"
+)
+
+
+class RpcError(Exception):
+    """A JSON-RPC error response."""
+
+    def __init__(self, code: int, message: str, data: object = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+class ToolError(Exception):
+    """A failure reported to the model as an isError tool result."""
+
+
+class LedgerMissing(ToolError):
+    def __init__(self, ledger_id: str, reason: str):
+        shown = ledger_id[:64]
+        if reason == "expired":
+            message = (
+                f"ledger {shown} expired after {_ttl_days()} days without updates. "
+                "Call create_ledger to start a new ledger."
+            )
+        else:
+            message = (
+                f"ledger {shown} is unknown. Call create_ledger to start a ledger, "
+                "or list_ledgers to find this conversation's ledger."
+            )
+        super().__init__(message)
+        self.reason = reason
+
+
+class ResourceNotFound(Exception):
+    def __init__(self, uri: str, reason: str):
+        super().__init__(uri)
+        self.uri = uri
+        self.reason = reason
 
 
 def _now() -> datetime:
-    return datetime.now()
+    return datetime.now().astimezone().replace(microsecond=0)
 
 
-def _proc_stat(pid: int) -> list[str] | None:
-    """Return /proc/<pid>/stat fields from state onward (index 1 = ppid, 19 = starttime)."""
+def _stamp() -> str:
+    return _now().isoformat()
+
+
+def _epoch(stamp: object) -> float | None:
     try:
-        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+        return datetime.fromisoformat(str(stamp)).timestamp()
+    except ValueError:
         return None
-    fields = text.rpartition(")")[2].split()
-    return fields if len(fields) > 19 else None
 
 
-def _live_claude_session_id() -> str | None:
-    """Read the session ID Claude Code keeps current in its per-process pid file."""
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
-    sessions = Path(config) / "sessions"
-    pid = os.getppid()
-    for _ in range(8):
-        if pid <= 1:
-            return None
-        stat = _proc_stat(pid)
-        try:
-            record = json.loads((sessions / f"{pid}.json").read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            record = None
-        if isinstance(record, dict) and record.get("pid") == pid:
-            start = record.get("procStart")
-            # A pid file whose start time differs is a stale record of a reused PID.
-            if stat is None or not isinstance(start, str) or stat[19] == start:
-                value = record.get("sessionId")
-                valid = isinstance(value, str) and SESSION_ID.fullmatch(value)
-                return value if valid else None
-        if stat is None or not stat[1].isdigit():
-            return None
-        pid = int(stat[1])
-    return None
-
-
-def _session_id() -> str | None:
-    if CLIENT == "codex":
-        return CODEX_THREAD.get()
-    # MCP env keeps the spawn-time ID after resume or /clear, unlike hooks
-    # (anthropics/claude-code#64412); the pid file follows the live session.
-    value = _live_claude_session_id() or os.environ.get("CLAUDE_CODE_SESSION_ID")
-    return value if value else None
-
-
-def _task_path(session_id: str) -> Path:
-    if CLIENT == "codex":
-        return Path.cwd() / "drafts" / "tasks" / f"codex-{session_id}.json"
-    root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    return Path(root) / "drafts" / "tasks" / f"{session_id}.json"
-
-
-def read_tasks(path: Path) -> list[Task]:
-    """Read a task array, treating missing or malformed data as empty."""
+def _short(stamp: object) -> str:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, list):
-            return []
-        return [cast(Task, item) for item in raw if isinstance(item, dict)]
-    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
-        return []
+        return datetime.fromisoformat(str(stamp)).strftime(TIME_FORMAT)
+    except ValueError:
+        return ""
 
 
-def write_tasks(path: Path, tasks: list[Task]) -> str | None:
-    """Write the whole task array and return an error message on failure."""
+def _ttl_days() -> int:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(tasks, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-    except (OSError, UnicodeError, TypeError, ValueError) as error:
-        return f"Could not save tasks: {error}"
-    return None
+        days = int(os.environ.get("MYTASK_LEDGER_TTL_DAYS", ""))
+    except ValueError:
+        return DEFAULT_TTL_DAYS
+    return days if days > 0 else DEFAULT_TTL_DAYS
 
 
-def _sort_key(task: Task) -> tuple[int, tuple[int, ...], str]:
-    task_id = str(task.get("id", ""))
-    if TASK_ID.fullmatch(task_id):
-        return (0, tuple(int(part) for part in task_id.split("-")), "")
-    return (1, (), task_id)
+def _root() -> Path:
+    if home := os.environ.get("MYTASK_HOME"):
+        return Path(home)
+    if state := os.environ.get("XDG_STATE_HOME"):
+        return Path(state) / "mytask"
+    return Path.home() / ".local" / "state" / "mytask"
 
 
-def render_tasks(tasks: list[Task], completed_limit: int = 0) -> str:
-    """Show unfinished work plus an optional recent completion window."""
-    active = [
-        task
-        for task in tasks
-        if task.get("status") in STATUSES and task.get("status") not in CLOSED_STATUSES
-    ]
-    completed = sorted(
-        (task for task in tasks if task.get("status") in CLOSED_STATUSES),
-        key=lambda task: (str(task.get("completed_at", "")), _sort_key(task)),
-        reverse=True,
-    )[:completed_limit]
-    lines: list[str] = []
-    for task in sorted(active + completed, key=_sort_key):
-        task_id = str(task.get("id", ""))
-        status = str(task.get("status", ""))
-        content = str(task.get("content", ""))
-        created = task.get("created")
-        suffix = f" ({created})" if isinstance(created, str) and created else ""
-        owner = task.get("owner")
-        if status == "delegated" and isinstance(owner, str) and owner:
-            suffix = f" [{owner}]{suffix}"
-        indent = "  " * task_id.count("-") if TASK_ID.fullmatch(task_id) else ""
-        lines.append(f"{indent}{task_id} {EMOJI[status]} {content}{suffix}")
-    return "\n".join(lines) if lines else "(no active tasks)"
+def _folder(name: str) -> Path:
+    return _root() / name
 
 
-def _load_session_tasks() -> tuple[Path | None, list[Task], str | None]:
-    session_id = _session_id()
-    if session_id is None:
-        return (
-            None,
-            [],
-            "Session identity is unavailable; cannot access session tasks.",
-        )
-    path = _task_path(session_id)
-    return path, read_tasks(path), None
+def _ensure_dir(name: str) -> None:
+    _root().mkdir(mode=0o700, parents=True, exist_ok=True)
+    _folder(name).mkdir(mode=0o700, exist_ok=True)
 
 
-def task_list(completed_limit: int = 0) -> tuple[str, bool]:
-    _path, tasks, error = _load_session_tasks()
-    if error:
-        return error, True
-    return render_tasks(tasks, completed_limit), False
+def _path(folder: str, ledger_id: str, suffix: str = ".json") -> Path:
+    """Build a storage path; the only place a handle becomes a filename."""
+    if not HANDLE.fullmatch(ledger_id):
+        raise ValueError(f"invalid ledger id {ledger_id!r}")
+    return _root() / folder / f"{ledger_id}{suffix}"
 
 
-def _next_top_id(tasks: list[Task]) -> str:
-    ids = [
-        int(str(task.get("id"))) for task in tasks if str(task.get("id", "")).isdigit()
-    ]
-    return str(max(ids, default=0) + 1)
-
-
-def _next_subtask_id(tasks: list[Task], parent: str) -> str:
-    numbers: list[int] = []
-    for task in tasks:
-        task_id = str(task.get("id", ""))
-        prefix, separator, number = task_id.rpartition("-")
-        if separator and prefix == parent and TASK_ID.fullmatch(task_id):
-            numbers.append(int(number))
-    return f"{parent}-{max(numbers, default=0) + 1}"
-
-
-def task_create(arguments: dict[str, object]) -> tuple[str, bool]:
-    path, tasks, error = _load_session_tasks()
-    if error or path is None:
-        return error or "Session task path is unavailable.", True
-    content = cast(str, arguments["content"])
-    parent = cast(str | None, arguments.get("parent"))
-    if parent is not None:
-        exists = any(
-            str(task.get("id", "")) == parent and TASK_ID.fullmatch(parent)
-            for task in tasks
-        )
-        if not exists:
-            return (
-                f"Error: parent task {parent!r} was not found.\n{render_tasks(tasks)}",
-                True,
-            )
-        task_id = _next_subtask_id(tasks, parent)
-    else:
-        task_id = _next_top_id(tasks)
-    stamp = _now().strftime(TIME_FORMAT)
-    task: Task = {
-        "id": task_id,
-        "content": content,
-        "status": "pending",
-        "created": stamp,
-        "updated": stamp,
-    }
-    if "activeForm" in arguments:
-        task["activeForm"] = arguments["activeForm"]
-    tasks.append(task)
-    if save_error := write_tasks(path, tasks):
-        return f"Error: {save_error}\n{render_tasks(tasks)}", True
-    return render_tasks([task]), False
-
-
-def task_update(arguments: dict[str, object]) -> tuple[str, bool]:
-    path, tasks, error = _load_session_tasks()
-    if error or path is None:
-        return error or "Session task path is unavailable.", True
-    task_id = cast(str, arguments["id"])
-    status = cast(str, arguments["status"])
-    target = next((task for task in tasks if str(task.get("id", "")) == task_id), None)
-    if target is None:
-        return f"Error: task {task_id!r} was not found.\n{render_tasks(tasks)}", True
-    stamp = _now().strftime(TIME_FORMAT)
-    demoted: list[str] = []
-    if status == "in_progress":
-        for task in tasks:
-            if task is not target and task.get("status") == "in_progress":
-                task["status"] = "pending"
-                task["updated"] = stamp
-                demoted.append(str(task.get("id", "")))
-    target["status"] = status
-    target["updated"] = stamp
-    owner = arguments.get("owner")
-    if status == "delegated" and isinstance(owner, str) and owner:
-        target["owner"] = owner
-    elif status != "delegated":
-        target.pop("owner", None)
-    if status in CLOSED_STATUSES:
-        target["completed_at"] = stamp
-    else:
-        target.pop("completed_at", None)
-    if save_error := write_tasks(path, tasks):
-        return f"Error: {save_error}\n{render_tasks(tasks)}", True
-    rendered = render_tasks([target], completed_limit=1)
-    if demoted:
-        ids = ", ".join(demoted)
-        rendered = f"Auto-demoted in_progress task(s) {ids} to pending.\n{rendered}"
-    return rendered, False
-
-
-def scan_court_guard() -> list[str]:
-    """Return warnings from transcript scans, silently skipping all failures."""
-    if CLIENT == "codex":
-        return []
-    session_id = _session_id()
-    if session_id is None:
-        return []
-    paths = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl"))
-    command = shutil.which("claude_court_guard")
-    candidates = [command] if command else []
-    if "/usr/local/bin/claude_court_guard" not in candidates:
-        candidates.append("/usr/local/bin/claude_court_guard")
-    warnings: list[str] = []
-    for path in paths:
-        for binary in candidates:
-            try:
-                result = subprocess.run(
-                    [binary, path], capture_output=True, text=True, check=False
-                )
-            except (OSError, UnicodeError, TypeError, ValueError):
-                continue
-            if result.returncode == 2:
-                for line in result.stderr.splitlines():
-                    message = line.removeprefix("court-guard: ").strip()
-                    if message:
-                        warnings.append(
-                            f"⚠️ court-guard: {message} — session 汚染の疑い、reset 推奨"
-                        )
-            break
-    return warnings
-
-
-def _tool_result(text: str, is_error: bool) -> dict[str, object]:
-    warnings = scan_court_guard()
-    if warnings:
-        text = "\n".join([*warnings, text])
-    return {"content": [{"type": "text", "text": text}], "isError": is_error}
-
-
-def _argument_error(name: str, arguments: object) -> str | None:
-    if not isinstance(arguments, dict):
-        return "Tool arguments must be an object."
-    typed_arguments = cast(dict[str, object], arguments)
-    keys = set(typed_arguments)
-    if name == "TaskList":
-        if unknown := keys - {"completed_limit"}:
-            return f"Unknown argument(s): {', '.join(sorted(unknown))}."
-        limit = arguments.get("completed_limit", 0)
-        if type(limit) is not int or not 0 <= limit <= 100:
-            return "completed_limit must be an integer between 0 and 100."
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
-    if name == "TaskCreate":
-        allowed = {"content", "activeForm", "parent"}
-        if unknown := keys - allowed:
-            return f"Unknown argument(s): {', '.join(sorted(unknown))}."
-        if not isinstance(arguments.get("content"), str):
-            return "TaskCreate requires string argument 'content'."
-        for key in ("activeForm", "parent"):
-            if key in typed_arguments and not isinstance(typed_arguments[key], str):
-                return f"TaskCreate argument {key!r} must be a string."
-        return None
-    if name == "TaskUpdate":
-        allowed = {"id", "status", "owner"}
-        if unknown := keys - allowed:
-            return f"Unknown argument(s): {', '.join(sorted(unknown))}."
-        if not isinstance(arguments.get("id"), str):
-            return "TaskUpdate requires string argument 'id'."
-        if arguments.get("status") not in STATUSES:
-            return f"TaskUpdate requires status {', '.join(STATUSES)}."
-        if "owner" in typed_arguments and not isinstance(typed_arguments["owner"], str):
-            return "TaskUpdate argument 'owner' must be a string."
-    return None
+    return value if isinstance(value, dict) else None
 
 
-def _call_tool(params: object) -> dict[str, object]:
-    if CLIENT != "codex":
-        return _call_session_tool(params)
-    # Like agent-coord, use Codex's per-call metadata, not inherited environment.
-    # Never retain a previous call's identity when metadata is missing.
-    meta = params.get("_meta") if isinstance(params, dict) else None
-    thread = meta.get("threadId") if isinstance(meta, dict) else None
-    if not isinstance(thread, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread):
-        return _tool_result(
-            "Codex _meta.threadId is missing or invalid; no task data accessed.", True
-        )
-    token = CODEX_THREAD.set(thread)
+def _read_ledger(path: Path) -> Ledger | None:
+    ledger = _read_json(path)
+    shaped = ledger and isinstance(ledger.get("items"), list) and "title" in ledger
+    return ledger if shaped else None
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    """Replace path atomically so readers never see a partial file."""
+    _ensure_dir(path.parent.name)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
+    )
     try:
-        return _call_session_tool(params)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def _locked(path: Path) -> Iterator[None]:
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
     finally:
-        CODEX_THREAD.reset(token)
+        os.close(descriptor)
 
 
-def _call_session_tool(params: object) -> dict[str, object]:
-    if not isinstance(params, dict) or not isinstance(params.get("name"), str):
-        return _tool_result("Tool call requires a string 'name'.", True)
-    typed_params = cast(dict[str, object], params)
-    name = cast(str, typed_params["name"])
-    arguments = typed_params.get("arguments", {})
-    if name not in {"TaskList", "TaskCreate", "TaskUpdate"}:
-        return _tool_result(f"Unknown tool: {name}", True)
-    if error := _argument_error(name, arguments):
-        return _tool_result(error, True)
-    typed_arguments = cast(dict[str, object], arguments)
-    if name == "TaskList":
-        text, is_error = task_list(cast(int, typed_arguments.get("completed_limit", 0)))
-    elif name == "TaskCreate":
-        text, is_error = task_create(typed_arguments)
+def _is_expired(ledger: Ledger) -> bool:
+    updated = _epoch(ledger.get("updated_at"))
+    idle = None if updated is None else _now().timestamp() - updated
+    return idle is not None and idle > _ttl_days() * SECONDS_PER_DAY
+
+
+def _load(ledger_id: str) -> Ledger:
+    """Return the live ledger, or raise LedgerMissing saying unknown or expired."""
+    if not HANDLE.fullmatch(ledger_id):
+        raise LedgerMissing(ledger_id, "unknown")
+    ledger = _read_ledger(_path("ledgers", ledger_id))
+    if ledger is None:
+        tombstoned = _path("expired", ledger_id).exists()
+        raise LedgerMissing(ledger_id, "expired" if tombstoned else "unknown")
+    if _is_expired(ledger):
+        raise LedgerMissing(ledger_id, "expired")
+    return ledger
+
+
+@contextlib.contextmanager
+def _modify(ledger_id: str) -> Iterator[Ledger]:
+    """Yield the live ledger under its lock and save it when the block ends cleanly."""
+    _load(ledger_id)  # unknown handles must not leave lock files behind
+    with _locked(_path("ledgers", ledger_id, ".lock")):
+        ledger = _load(ledger_id)
+        yield ledger
+        _write_json(_path("ledgers", ledger_id), ledger)
+
+
+def _live_ledgers() -> list[Ledger]:
+    """Live ledgers, most recently updated first."""
+    ledgers = []
+    for path in _folder("ledgers").glob("ldg_*.json"):
+        ledger = _read_ledger(path)
+        if HANDLE.fullmatch(path.stem) and ledger and not _is_expired(ledger):
+            ledgers.append({**ledger, "ledger_id": path.stem})
+    return sorted(
+        ledgers,
+        key=lambda ledger: (
+            _epoch(ledger.get("updated_at")) or 0.0,
+            ledger["ledger_id"],
+        ),
+        reverse=True,
+    )
+
+
+def _sweep() -> None:
+    """Move expired ledgers to tombstones and delete tombstones older than a year."""
+    with contextlib.suppress(OSError):
+        for path in sorted(_folder("ledgers").glob("ldg_*.json")):
+            ledger_id = path.stem
+            ledger = _read_ledger(path)
+            if not HANDLE.fullmatch(ledger_id) or not ledger or not _is_expired(ledger):
+                continue
+            lock = _path("ledgers", ledger_id, ".lock")
+            with _locked(lock):
+                current = _read_ledger(path)
+                if not current or not _is_expired(current):
+                    continue
+                tombstone = {
+                    "ledger_id": ledger_id,
+                    "title": current["title"],
+                    "expired_at": _stamp(),
+                }
+                _write_json(_path("expired", ledger_id), tombstone)
+                path.unlink(missing_ok=True)
+                lock.unlink(missing_ok=True)
+        cutoff = _now().timestamp() - TOMBSTONE_DAYS * SECONDS_PER_DAY
+        for path in _folder("expired").glob("ldg_*.json"):
+            expired_at = _epoch((_read_json(path) or {}).get("expired_at"))
+            if expired_at is not None and expired_at < cutoff:
+                path.unlink(missing_ok=True)
+
+
+def _sort_key(item: Item) -> tuple[int, ...]:
+    return tuple(int(part) for part in str(item["id"]).split("-"))
+
+
+def _select(items: list[Item], closed_limit: int) -> list[Item]:
+    """Unfinished items plus the most recently closed ones, in tree order."""
+    unfinished = [item for item in items if item["status"] not in CLOSED_STATUSES]
+    closed = sorted(
+        (item for item in items if item["status"] in CLOSED_STATUSES),
+        key=lambda item: (_epoch(item.get("completed_at")) or 0.0, _sort_key(item)),
+        reverse=True,
+    )[:closed_limit]
+    return sorted(unfinished + closed, key=_sort_key)
+
+
+def _public(item: Item) -> Item:
+    return {key: item[key] for key in ITEM_KEYS if key in item}
+
+
+def _render_item(item: Item) -> str:
+    item_id = str(item["id"])
+    stamp = _short(item.get("created_at"))
+    suffix = f" ({stamp})" if stamp else ""
+    if item["status"] == "delegated" and item.get("owner"):
+        suffix = f" [{item['owner']}]{suffix}"
+    indent = "  " * item_id.count("-")
+    return f"{indent}{item_id} {EMOJI[item['status']]} {item['content']}{suffix}"
+
+
+def _header(ledger: Ledger) -> str:
+    return f"ledger {ledger['ledger_id']} — {ledger['title']}"
+
+
+def _next_id(items: list[Item], parent: str | None) -> str:
+    prefix = f"{parent}-" if parent else ""
+    numbers = [
+        int(rest)
+        for item in items
+        if str(item["id"]).startswith(prefix)
+        and (rest := str(item["id"])[len(prefix) :]).isdigit()
+    ]
+    return f"{prefix}{max(numbers, default=0) + 1}"
+
+
+def _text(arguments: dict[str, Any], key: str) -> str:
+    value = arguments[key].strip()
+    if not value:
+        raise ToolError(f"'{key}' must not be empty.")
+    return value
+
+
+def _join(path: str, key: str) -> str:
+    return f"{path}.{key}" if path else key
+
+
+def schema_error(schema: dict[str, Any], value: Any, path: str = "") -> str | None:
+    """Return the first way value breaks the JSON Schema subset these tools use."""
+    kind = schema["type"]
+    label = f"'{path}'" if path else "Tool arguments"
+    if kind == "integer":
+        valid = type(value) is int
     else:
-        text, is_error = task_update(typed_arguments)
-    return _tool_result(text, is_error)
+        valid = isinstance(value, {"object": dict, "string": str, "array": list}[kind])
+    if not valid:
+        return f"{label} must be of type {kind}."
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{label} must be one of: {', '.join(schema['enum'])}."
+    low, high = schema.get("minimum", value), schema.get("maximum", value)
+    if kind == "integer" and not low <= value <= high:
+        return f"{label} must be an integer between {low} and {high}."
+    if kind == "array":
+        for index, entry in enumerate(value):
+            if error := schema_error(schema["items"], entry, f"{path}[{index}]"):
+                return error
+    if kind == "object":
+        properties = schema["properties"]
+        for key in schema.get("required", []):
+            if key not in value:
+                return f"Missing required argument '{_join(path, key)}'."
+        if unknown := sorted(set(value) - set(properties)):
+            return f"Unknown argument(s): {', '.join(unknown)}."
+        for key, subschema in properties.items():
+            if key in value:
+                if error := schema_error(subschema, value[key], _join(path, key)):
+                    return error
+    return None
 
 
-def _response(request_id: object, result: object) -> dict[str, object]:
-    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+def _object(
+    properties: dict[str, Any], required: list[str] | tuple[str, ...] = ()
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = list(required)
+    return schema
 
 
-def _error(request_id: object, code: int, message: str) -> dict[str, object]:
+def _array(items: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "array", "items": items}
+
+
+STRING = {"type": "string"}
+ITEM_SCHEMA = _object(
+    {
+        "id": {
+            "type": "string",
+            "description": "Hierarchical id such as 1, 1-2, 1-2-3.",
+        },
+        "content": STRING,
+        "status": {"type": "string", "enum": list(STATUSES)},
+        "parent": {"type": "string", "description": "Id of the parent item."},
+        "owner": {
+            "type": "string",
+            "description": "Delegate; present only while delegated.",
+        },
+        "created_at": STRING,
+        "updated_at": STRING,
+        "completed_at": {"type": "string", "description": "Present once closed."},
+    },
+    ["id", "content", "status", "created_at", "updated_at"],
+)
+
+
+def _tool(
+    name: str,
+    title: str,
+    description: str,
+    inputs: dict[str, Any],
+    required: list[str],
+    outputs: dict[str, Any],
+    *,
+    read_only: bool = False,
+    idempotent: bool = False,
+) -> dict[str, Any]:
     return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "error": {"code": code, "message": message},
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": _object(inputs, required),
+        "outputSchema": _object(outputs, list(outputs)),
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": False,
+            "idempotentHint": idempotent,
+            "openWorldHint": False,
+        },
     }
 
 
-def dispatch(message: object) -> dict[str, object] | None:
-    """Dispatch one parsed JSON-RPC message without touching transport streams."""
-    if not isinstance(message, dict) or "id" not in message:
-        return None
-    request_id = message.get("id")
-    method = message.get("method")
-    try:
-        if method == "initialize":
-            params = message.get("params")
-            protocol = (
-                params.get("protocolVersion")
-                if isinstance(params, dict)
-                and isinstance(params.get("protocolVersion"), str)
-                else DEFAULT_PROTOCOL_VERSION
-            )
-            return _response(
-                request_id,
-                {
-                    "protocolVersion": protocol,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "mytask", "version": VERSION},
-                    "instructions": (
-                        "Read the mytask skill before planning work. Use this ledger to "
-                        "remember user requests, break large work into concrete steps, "
-                        "and review your own plan against the request as facts change. "
-                        "Keep requests, corrections, and deferred work recorded; verify "
-                        "completion before updating status. Self-review does not require "
-                        "asking the user to approve every plan."
-                    ),
+def _tools() -> list[dict[str, Any]]:
+    ledger_id = {"type": "string", "description": "Handle returned by create_ledger."}
+    return [
+        _tool(
+            "create_ledger",
+            "Create ledger",
+            "Create a ledger for one piece of work (typically one per conversation). "
+            "Returns ledger_id, which must be passed to every other mytask tool and kept "
+            "for the whole conversation. "
+            f"Ledgers expire after {_ttl_days()} days without updates. "
+            "If the id is lost, call list_ledgers and pick the ledger this conversation "
+            "created (match title and time); never adopt another conversation's ledger.",
+            {"title": {"type": "string", "description": "Short summary of the work."}},
+            ["title"],
+            {
+                "ledger_id": STRING,
+                "title": STRING,
+                "created_at": STRING,
+                "expires_after_idle_days": {"type": "integer"},
+            },
+        ),
+        _tool(
+            "add_item",
+            "Add item",
+            "Add an item (status pending) to a ledger. Items are numbered 1, 2, ...; use "
+            "`parent` (any existing item id) for hierarchical numbering: 4 -> 4-1 -> "
+            "4-1-2. Ids are never reused. Items cannot be edited or deleted: record a "
+            "correction as a new child item. Returns only the created item.",
+            {
+                "ledger_id": ledger_id,
+                "content": {"type": "string"},
+                "parent": {"type": "string", "description": "Existing item id."},
+            },
+            ["ledger_id", "content"],
+            {"ledger_id": STRING, "item": ITEM_SCHEMA},
+        ),
+        _tool(
+            "update_item",
+            "Update item",
+            "Update an item's status and return only that item plus any auto-demoted ids. "
+            "Keep exactly one in_progress at a time: starting a new item auto-demotes the "
+            "previous in_progress to pending. Use delegated for items a subagent or "
+            "another session is working on; any number may be delegated and they are "
+            "never auto-demoted. `owner` names the delegate (only kept while delegated). "
+            "Use cancelled for items no longer needed, and skipped for items deliberately "
+            "left undone with no plan to resume; both close the item like completed.",
+            {
+                "ledger_id": ledger_id,
+                "id": {"type": "string", "description": "Item id such as 1-2."},
+                "status": {"type": "string", "enum": list(STATUSES)},
+                "owner": {"type": "string"},
+            },
+            ["ledger_id", "id", "status"],
+            {
+                "ledger_id": STRING,
+                "item": ITEM_SCHEMA,
+                "demoted": _array(STRING),
+            },
+            idempotent=True,
+        ),
+        _tool(
+            "get_ledger",
+            "Get ledger",
+            "Read a ledger: unfinished items in id order. closed_limit optionally adds "
+            "the most recently closed (completed, cancelled, or skipped) items "
+            "(default 0, maximum 100).",
+            {
+                "ledger_id": ledger_id,
+                "closed_limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 0,
                 },
+            },
+            ["ledger_id"],
+            {
+                "ledger_id": STRING,
+                "title": STRING,
+                "updated_at": STRING,
+                "items": _array(ITEM_SCHEMA),
+            },
+            read_only=True,
+            idempotent=True,
+        ),
+        _tool(
+            "list_ledgers",
+            "List ledgers",
+            "List live ledgers, most recently updated first, with their open item counts. "
+            "Use it only to recover the ledger_id this conversation created (match title "
+            "and time); never adopt another conversation's ledger.",
+            {"limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}},
+            [],
+            {
+                "ledgers": _array(
+                    _object(
+                        {
+                            "ledger_id": STRING,
+                            "title": STRING,
+                            "updated_at": STRING,
+                            "open_count": {"type": "integer"},
+                        },
+                        ["ledger_id", "title", "updated_at", "open_count"],
+                    )
+                )
+            },
+            read_only=True,
+            idempotent=True,
+        ),
+    ]
+
+
+def create_ledger(arguments: dict[str, Any]) -> Output:
+    title = _text(arguments, "title")
+    _sweep()
+    stamp = _stamp()
+    ledger: Ledger = {
+        "ledger_id": "ldg_" + secrets.token_urlsafe(16),
+        "title": title,
+        "created_at": stamp,
+        "updated_at": stamp,
+        "items": [],
+    }
+    _write_json(_path("ledgers", ledger["ledger_id"]), ledger)
+    days = _ttl_days()
+    text = (
+        f"{_header(ledger)}\nKeep this ledger_id for the whole conversation and pass it "
+        f"to every other mytask tool. It expires after {days} days without updates."
+    )
+    return text, {
+        "ledger_id": ledger["ledger_id"],
+        "title": title,
+        "created_at": stamp,
+        "expires_after_idle_days": days,
+    }
+
+
+def add_item(arguments: dict[str, Any]) -> Output:
+    ledger_id = arguments["ledger_id"]
+    content = _text(arguments, "content")
+    parent = arguments.get("parent")
+    with _modify(ledger_id) as ledger:
+        items = ledger["items"]
+        if parent is not None and all(item["id"] != parent for item in items):
+            raise ToolError(
+                f"parent item '{parent}' was not found in ledger {ledger_id}. "
+                "Call get_ledger to see its item ids."
             )
-        if method == "tools/list":
-            return _response(request_id, {"tools": TOOLS})
-        if method == "tools/call":
-            return _response(request_id, _call_tool(message.get("params")))
+        stamp = _stamp()
+        item: Item = {
+            "id": _next_id(items, parent),
+            "content": content,
+            "status": "pending",
+        }
+        if parent is not None:
+            item["parent"] = parent
+        item.update(created_at=stamp, updated_at=stamp)
+        items.append(item)
+        ledger["updated_at"] = stamp
+    return f"{_header(ledger)}\n{_render_item(item)}", {
+        "ledger_id": ledger_id,
+        "item": _public(item),
+    }
+
+
+def update_item(arguments: dict[str, Any]) -> Output:
+    ledger_id, item_id, status = (
+        arguments[key] for key in ("ledger_id", "id", "status")
+    )
+    owner = arguments.get("owner")
+    with _modify(ledger_id) as ledger:
+        item = next(
+            (entry for entry in ledger["items"] if entry["id"] == item_id), None
+        )
+        if item is None:
+            raise ToolError(
+                f"item '{item_id}' was not found in ledger {ledger_id}. "
+                "Call get_ledger to see its item ids."
+            )
+        stamp = _stamp()
+        demoted: list[str] = []
+        if status == "in_progress":
+            for other in sorted(ledger["items"], key=_sort_key):
+                if other is not item and other["status"] == "in_progress":
+                    other.update(status="pending", updated_at=stamp)
+                    demoted.append(other["id"])
+        item.update(status=status, updated_at=stamp)
+        if status != "delegated":
+            item.pop("owner", None)
+        elif owner:
+            item["owner"] = owner
+        if status in CLOSED_STATUSES:
+            item["completed_at"] = stamp
+        else:
+            item.pop("completed_at", None)
+        ledger["updated_at"] = stamp
+    lines = [_header(ledger)]
+    if demoted:
+        lines.append(
+            f"Auto-demoted in_progress item(s) {', '.join(demoted)} to pending."
+        )
+    lines.append(_render_item(item))
+    return "\n".join(lines), {
+        "ledger_id": ledger_id,
+        "item": _public(item),
+        "demoted": demoted,
+    }
+
+
+def get_ledger(arguments: dict[str, Any]) -> Output:
+    ledger = _load(arguments["ledger_id"])
+    items = _select(ledger["items"], arguments.get("closed_limit", 0))
+    tree = "\n".join(_render_item(item) for item in items) or "(no active items)"
+    return f"{_header(ledger)}\n{tree}", {
+        "ledger_id": ledger["ledger_id"],
+        "title": ledger["title"],
+        "updated_at": ledger["updated_at"],
+        "items": [_public(item) for item in items],
+    }
+
+
+def list_ledgers(arguments: dict[str, Any]) -> Output:
+    _sweep()
+    rows = [
+        {
+            "ledger_id": ledger["ledger_id"],
+            "title": ledger["title"],
+            "updated_at": ledger["updated_at"],
+            "open_count": sum(
+                i["status"] not in CLOSED_STATUSES for i in ledger["items"]
+            ),
+        }
+        for ledger in _live_ledgers()[: arguments.get("limit", 20)]
+    ]
+    text = "\n".join(
+        f"{row['ledger_id']} — {row['title']} "
+        f"(updated {_short(row['updated_at'])}, {row['open_count']} open)"
+        for row in rows
+    )
+    return text or "(no ledgers)", {"ledgers": rows}
+
+
+HANDLERS: dict[str, Callable[[dict[str, Any]], Output]] = {
+    "create_ledger": create_ledger,
+    "add_item": add_item,
+    "update_item": update_item,
+    "get_ledger": get_ledger,
+    "list_ledgers": list_ledgers,
+}
+
+
+def _error_result(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def call_tool(params: dict[str, Any]) -> dict[str, Any]:
+    name = params.get("name")
+    tool = next((entry for entry in _tools() if entry["name"] == name), None)
+    if tool is None:
+        raise RpcError(-32602, f"Unknown tool: {name}")
+    arguments = params.get("arguments")
+    arguments = {} if arguments is None else arguments
+    try:
+        if error := schema_error(tool["inputSchema"], arguments):
+            raise ToolError(error)
+        text, structured = HANDLERS[tool["name"]](arguments)
+    except ToolError as error:
+        return _error_result(str(error))
+    except OSError as error:
+        return _error_result(f"Could not access ledger storage: {error}")
+    return {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": structured,
+        "isError": False,
+    }
+
+
+def _ledger_json(ledger: Ledger) -> str:
+    return json.dumps(ledger, ensure_ascii=False)
+
+
+def _discover(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "supportedVersions": [MODERN_VERSION],
+        "capabilities": CAPABILITIES,
+        "instructions": _instructions(),
+    }
+
+
+def _list_tools(params: dict[str, Any]) -> dict[str, Any]:
+    return {"tools": _tools()}
+
+
+def _list_templates(params: dict[str, Any]) -> dict[str, Any]:
+    template = {
+        "uriTemplate": f"{RESOURCE_PREFIX}{{ledger_id}}",
+        "name": "ledger",
+        "title": "mytask ledger",
+        "description": "A work ledger: its title and every item with status and timestamps.",
+        "mimeType": JSON_MIME,
+    }
+    return {"resourceTemplates": [template]}
+
+
+def _list_resources(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "resources": [
+            {
+                "uri": f"{RESOURCE_PREFIX}{ledger['ledger_id']}",
+                "name": ledger["ledger_id"],
+                "title": ledger["title"],
+                "mimeType": JSON_MIME,
+            }
+            for ledger in _live_ledgers()[:RESOURCE_LIMIT]
+        ]
+    }
+
+
+def _read_resource(params: dict[str, Any]) -> dict[str, Any]:
+    uri = params.get("uri")
+    if not isinstance(uri, str):
+        raise RpcError(-32602, "Missing required parameter 'uri'.")
+    ledger_id = (
+        uri.removeprefix(RESOURCE_PREFIX) if uri.startswith(RESOURCE_PREFIX) else ""
+    )
+    try:
+        ledger = _load(ledger_id)
+    except LedgerMissing as error:
+        raise ResourceNotFound(uri, error.reason) from error
+    return {
+        "contents": [{"uri": uri, "mimeType": JSON_MIME, "text": _ledger_json(ledger)}]
+    }
+
+
+def _list_prompts(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "prompts": [
+            {
+                "name": "plan",
+                "title": "Plan with mytask",
+                "description": "Record this conversation's request in a ledger and plan the work.",
+            },
+            {
+                "name": "review",
+                "title": "Review a mytask ledger",
+                "description": "Review a ledger's plan against the request.",
+                "arguments": [
+                    {
+                        "name": "ledger_id",
+                        "description": "Handle returned by create_ledger.",
+                        "required": True,
+                    }
+                ],
+            },
+        ]
+    }
+
+
+def _prompt_text(text: str) -> dict[str, Any]:
+    return {"role": "user", "content": {"type": "text", "text": text}}
+
+
+def _get_prompt(params: dict[str, Any]) -> dict[str, Any]:
+    name = params.get("name")
+    if name == "plan":
+        return {
+            "description": "Plan with mytask",
+            "messages": [_prompt_text(PLAN_PROMPT)],
+        }
+    if name != "review":
+        raise RpcError(-32602, f"Unknown prompt: {name}")
+    arguments = params.get("arguments")
+    ledger_id = arguments.get("ledger_id") if isinstance(arguments, dict) else None
+    if not isinstance(ledger_id, str):
+        raise RpcError(-32602, "Missing required argument 'ledger_id'.")
+    try:
+        ledger = _load(ledger_id)
+    except LedgerMissing as error:
+        raise RpcError(-32602, str(error), {"reason": error.reason}) from error
+    resource = {
+        "uri": f"{RESOURCE_PREFIX}{ledger_id}",
+        "mimeType": JSON_MIME,
+        "text": _ledger_json(ledger),
+    }
+    return {
+        "description": "Review a mytask ledger",
+        "messages": [
+            {"role": "user", "content": {"type": "resource", "resource": resource}},
+            _prompt_text(REVIEW_PROMPT),
+        ],
+    }
+
+
+def _instructions() -> str:
+    return (
+        f"{INSTRUCTIONS} A ledger with no update for {_ttl_days()} days expires: its "
+        "ledger_id then reports as expired and create_ledger starts a new one."
+    )
+
+
+METHODS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "server/discover": _discover,
+    "tools/list": _list_tools,
+    "tools/call": call_tool,
+    "resources/templates/list": _list_templates,
+    "resources/list": _list_resources,
+    "resources/read": _read_resource,
+    "prompts/list": _list_prompts,
+    "prompts/get": _get_prompt,
+}
+
+
+class Server:
+    """Protocol state of one stdio process: which era it serves and what it announced."""
+
+    def __init__(self) -> None:
+        self.legacy_version: str | None = None
+        self.announced: set[str] = set()
+
+    def handle(self, message: object) -> dict[str, Any] | None:
+        """Answer one parsed JSON-RPC message; notifications get no answer."""
+        if (
+            not isinstance(message, dict)
+            or "id" not in message
+            or "method" not in message
+        ):
+            return None
+        response: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
+        try:
+            response["result"] = self._result(message)
+        except RpcError as error:
+            body: dict[str, Any] = {"code": error.code, "message": error.message}
+            if error.data is not None:
+                body["data"] = error.data
+            response["error"] = body
+        except Exception as error:
+            print(f"mytask: internal error: {error!r}", file=sys.stderr, flush=True)
+            response["error"] = {"code": -32603, "message": "Internal error"}
+        return response
+
+    def _announce(self, era: str, version: str) -> None:
+        if era not in self.announced:
+            self.announced.add(era)
+            print(
+                f"mytask: serving {era} protocol {version}", file=sys.stderr, flush=True
+            )
+
+    def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
+        requested = params.get("protocolVersion")
+        version = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0]
+        self.legacy_version = version
+        self._announce("legacy", version)
+        return {
+            "protocolVersion": version,
+            "capabilities": CAPABILITIES,
+            "serverInfo": SERVER_INFO,
+            "instructions": _instructions(),
+        }
+
+    def _accept_modern(self, meta: dict[str, Any]) -> None:
+        version = meta[META_VERSION]
+        if version != MODERN_VERSION:
+            data = {"supported": [MODERN_VERSION], "requested": version}
+            raise RpcError(-32022, "Unsupported protocol version", data)
+        if not isinstance(meta.get(META_CAPABILITIES), dict):
+            raise RpcError(
+                -32602, f"Invalid params: _meta must include '{META_CAPABILITIES}'"
+            )
+        self._announce("modern", MODERN_VERSION)
+
+    @staticmethod
+    def _modern(result: dict[str, Any], method: str) -> dict[str, Any]:
+        hints = CACHE_HINTS.get(method)
+        cache = {"ttlMs": hints[0], "cacheScope": hints[1]} if hints else {}
+        return {
+            "resultType": "complete",
+            **result,
+            **cache,
+            "_meta": {META_SERVER_INFO: SERVER_INFO},
+        }
+
+    def _result(self, message: dict[str, Any]) -> dict[str, Any]:
+        method = message["method"]
+        if not isinstance(method, str):
+            raise RpcError(-32600, "Invalid Request")
+        params = message.get("params")
+        params = params if isinstance(params, dict) else {}
+        meta = params.get("_meta")
+        meta = meta if isinstance(meta, dict) else {}
+        modern = META_VERSION in meta
+        if method == "initialize":
+            return self._initialize(params)
         if method == "ping":
-            return _response(request_id, {})
-        return _error(request_id, -32601, "Method not found")
-    except (OSError, UnicodeError, TypeError, ValueError, KeyError):
-        return _error(request_id, -32603, "Internal error")
+            return self._modern({}, method) if modern else {}
+        if modern:
+            self._accept_modern(meta)
+        elif self.legacy_version is None:
+            raise RpcError(
+                -32602, f"Invalid params: missing required _meta '{META_VERSION}'"
+            )
+        if method not in METHODS or (method == "server/discover" and not modern):
+            raise RpcError(-32601, "Method not found")
+        try:
+            result = METHODS[method](params)
+        except ResourceNotFound as error:
+            code = -32602 if modern else -32002
+            data = {"uri": error.uri, "reason": error.reason}
+            raise RpcError(code, "Resource not found", data) from error
+        return self._modern(result, method) if modern else result
 
 
 def serve(stdin: TextIO, stdout: TextIO) -> None:
     """Process newline-delimited JSON-RPC until EOF."""
+    server = Server()
     for line in stdin:
         try:
             message = json.loads(line)
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (ValueError, RecursionError):
             continue
-        response = dispatch(message)
+        response = server.handle(message)
         if response is not None:
-            stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            stdout.write(json.dumps(response) + "\n")
             stdout.flush()
 
 
-class MyTasksTest(unittest.TestCase):
+JST = timezone(timedelta(hours=9))
+UNKNOWN_HANDLE = "ldg_" + "A" * 22
+TEST_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+SERVER_INFO_META = {
+    "io.modelcontextprotocol/serverInfo": {"name": "mytask", "version": "2.0.0"}
+}
+TOOL_NAMES = ["create_ledger", "add_item", "update_item", "get_ledger", "list_ledgers"]
+EXPECTED_PLAN = (
+    "この会話の依頼を mytask の ledger に記録して計画を立てる。\n"
+    "1. この会話で使っている ledger_id があればそれを使い、なければ create_ledger(title=依頼の要約) で作る。\n"
+    "2. 依頼の目的・成果物・制約・完了条件を項目にする。既存項目と重複させない。追加・訂正は対象項目の子として記録する。\n"
+    "3. 大きな依頼は、実行・検証できる単位の子項目 (parent を指定) に分ける。調査・変更・検証・引き渡しを含め、順序と依存を明らかにする。\n"
+    "4. 計画を依頼と照合する: 各要求に手順と確認方法があるか、不要な作業・抜け・重複・依存の逆転がないか。\n"
+    "5. 着手する項目を in_progress にしてから作業を始める。"
+)
+EXPECTED_REVIEW = (
+    "この ledger の計画を、依頼と照らして見直す。\n"
+    "- 各要求に、それを満たす手順と確認方法があるか。\n"
+    "- 不要な作業、抜け、重複、依存関係の逆転がないか。\n"
+    "- 想定が外れた手順を惰性で続けていないか。\n"
+    "- 完了条件に達しているか。残った作業を報告から落としていないか。\n"
+    "見直した結果を add_item / update_item で反映してから次の作業へ進む。"
+)
+
+
+def unknown_message(ledger_id: str) -> str:
+    return (
+        f"ledger {ledger_id} is unknown. Call create_ledger to start a ledger, "
+        "or list_ledgers to find this conversation's ledger."
+    )
+
+
+def expired_message(ledger_id: str, days: int) -> str:
+    return (
+        f"ledger {ledger_id} expired after {days} days without updates. "
+        "Call create_ledger to start a new ledger."
+    )
+
+
+class LedgerCase(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(
-            mock.patch.dict(
-                os.environ,
-                {
-                    "CLAUDE_PROJECT_DIR": self.temp_dir,
-                    "CLAUDE_CODE_SESSION_ID": "test-session",
-                    "CLAUDE_CONFIG_DIR": self.temp_dir,
-                },
-                clear=False,
-            )
-        )
-        self.path = _task_path("test-session")
+        self.temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.temp_dir / "state"
+        self.enterContext(mock.patch.dict(os.environ, {"MYTASK_HOME": str(self.home)}))
+        for name in ("MYTASK_LEDGER_TTL_DAYS", "XDG_STATE_HOME"):
+            os.environ.pop(name, None)
+        self.now = datetime(2026, 10, 17, 9, 0, tzinfo=JST)
+        self.enterContext(mock.patch(f"{__name__}._now", side_effect=lambda: self.now))
 
-    def test_create_adds_pending_created_and_subtask_ids(self):
-        with mock.patch(f"{__name__}._now", return_value=datetime(2026, 7, 14, 9, 5)):
-            self.assertFalse(task_create({"content": "Parent"})[1])
-            self.assertFalse(task_create({"content": "Child", "parent": "1"})[1])
-        tasks = read_tasks(self.path)
-        self.assertEqual([task["id"] for task in tasks], ["1", "1-1"])
-        self.assertEqual(tasks[0]["status"], "pending")
-        self.assertEqual(tasks[0]["created"], "2026-07-14 09:05")
-        self.assertEqual(tasks[0]["updated"], "2026-07-14 09:05")
+    def advance(self, **delta):
+        self.now += timedelta(**delta)
 
-    def test_status_changes_stamp_updated_on_target_and_demoted(self):
-        for content in ("One", "Two"):
-            with mock.patch(
-                f"{__name__}._now", return_value=datetime(2026, 7, 14, 9, 5)
-            ):
-                task_create({"content": content})
-        task_update({"id": "1", "status": "in_progress"})
-        with mock.patch(f"{__name__}._now", return_value=datetime(2026, 7, 14, 11, 30)):
-            task_update({"id": "2", "status": "in_progress"})
-        tasks = read_tasks(self.path)
-        self.assertEqual(tasks[0]["status"], "pending")
-        self.assertEqual(tasks[0]["updated"], "2026-07-14 11:30")
-        self.assertEqual(tasks[1]["updated"], "2026-07-14 11:30")
-        self.assertEqual(tasks[1]["created"], "2026-07-14 09:05")
+    def set_ttl(self, days: str):
+        self.enterContext(mock.patch.dict(os.environ, {"MYTASK_LEDGER_TTL_DAYS": days}))
 
-    def test_update_completion_and_single_in_progress(self):
-        tasks: list[Task] = [
-            {"id": "1", "content": "One", "status": "in_progress"},
-            {"id": "2", "content": "Two", "status": "pending"},
+    def call(self, name, **arguments):
+        return call_tool({"name": name, "arguments": arguments})
+
+    def ok(self, name, **arguments):
+        result = self.call(name, **arguments)
+        self.assertFalse(result["isError"], result["content"][0]["text"])
+        return result["structuredContent"]
+
+    def shown(self, name, **arguments) -> str:
+        result = self.call(name, **arguments)
+        self.assertFalse(result["isError"], result["content"][0]["text"])
+        self.assertEqual([block["type"] for block in result["content"]], ["text"])
+        return result["content"][0]["text"]
+
+    def error(self, name, **arguments) -> str:
+        result = self.call(name, **arguments)
+        self.assertTrue(result["isError"], result)
+        self.assertNotIn("structuredContent", result)
+        return result["content"][0]["text"]
+
+    def new_ledger(self, title="Work") -> str:
+        return self.ok("create_ledger", title=title)["ledger_id"]
+
+    def add(self, ledger_id, content, parent=None) -> dict:
+        extra = {"parent": parent} if parent else {}
+        return self.ok("add_item", ledger_id=ledger_id, content=content, **extra)[
+            "item"
         ]
-        self.assertIsNone(write_tasks(self.path, tasks))
-        text, is_error = task_update({"id": "2", "status": "in_progress"})
-        updated = read_tasks(self.path)
-        self.assertFalse(is_error)
-        self.assertEqual(updated[0]["status"], "pending")
-        self.assertIn("Auto-demoted", text)
-        with mock.patch(f"{__name__}._now", return_value=datetime(2026, 7, 14, 10, 0)):
-            task_update({"id": "2", "status": "completed"})
-        self.assertEqual(read_tasks(self.path)[1]["completed_at"], "2026-07-14 10:00")
-        task_update({"id": "2", "status": "pending"})
-        self.assertNotIn("completed_at", read_tasks(self.path)[1])
 
-    def test_delegated_items_stay_beside_the_single_in_progress(self):
-        with mock.patch(f"{__name__}._now", return_value=datetime(2026, 7, 14, 9, 5)):
-            for content in ("Watch", "Fix A", "Fix B"):
-                task_create({"content": content})
-        task_update({"id": "2", "status": "delegated", "owner": "agent-a"})
-        task_update({"id": "3", "status": "delegated"})
-        text, error = task_update({"id": "1", "status": "in_progress"})
-        self.assertFalse(error)
-        self.assertNotIn("Auto-demoted", text)
-        self.assertEqual(
-            render_tasks(read_tasks(self.path)).splitlines(),
-            [
-                "1 ▶️ Watch (2026-07-14 09:05)",
-                "2 🤖 Fix A [agent-a] (2026-07-14 09:05)",
-                "3 🤖 Fix B (2026-07-14 09:05)",
-            ],
+    def update(self, ledger_id, item_id, status, **extra) -> dict:
+        return self.ok(
+            "update_item", ledger_id=ledger_id, id=item_id, status=status, **extra
         )
-        # Taking an item back clears the delegate so a stale owner is never shown.
-        task_update({"id": "2", "status": "in_progress"})
-        tasks = read_tasks(self.path)
-        self.assertNotIn("owner", tasks[1])
-        self.assertEqual(
-            [task["status"] for task in tasks], ["pending", "in_progress", "delegated"]
-        )
-        delegate = {"id": "1", "status": "delegated"}
-        self.assertIsNotNone(_argument_error("TaskUpdate", {**delegate, "owner": 1}))
-        self.assertIsNone(_argument_error("TaskUpdate", {**delegate, "owner": "x"}))
 
-    def test_nested_numbering_rendering_and_update(self):
-        task_create({"content": "Parent"})
-        task_create({"content": "Child", "parent": "1"})
-        task_create({"content": "Grandchild", "parent": "1-1"})
-        task_update({"id": "1-1-1", "status": "completed"})
-        text, error = task_create({"content": "Grandchild two", "parent": "1-1"})
-        self.assertFalse(error)
-        self.assertIn("    1-1-2 ◻️ Grandchild two", text)
-        task_create({"content": "Great grandchild", "parent": "1-1-2"})
-        task_create({"content": "Sibling", "parent": "1"})
-        task_create({"content": "Next parent"})
-        self.assertEqual(
-            [task["id"] for task in read_tasks(self.path)],
-            ["1", "1-1", "1-1-1", "1-1-2", "1-1-2-1", "1-2", "2"],
-        )
-        text, error = task_update({"id": "1-1-2-1", "status": "in_progress"})
-        self.assertFalse(error)
-        self.assertIn("      1-1-2-1 ▶️ Great grandchild", text)
-        before = self.path.read_text()
-        self.assertTrue(task_create({"content": "Missing", "parent": "1-9"})[1])
-        self.assertEqual(self.path.read_text(), before)
+    def ledger_path(self, ledger_id) -> Path:
+        return self.home / "ledgers" / f"{ledger_id}.json"
 
-    def test_cancelled_and_skipped_close_like_completed(self):
-        for status, emoji in (("cancelled", "✖️"), ("skipped", "⏭️")):
-            with self.subTest(status=status):
-                tasks: list[Task] = [
-                    {"id": "1", "content": "Closed", "status": "pending"},
-                    {"id": "2", "content": "Open", "status": "pending"},
-                ]
-                self.assertIsNone(write_tasks(self.path, tasks))
-                with mock.patch(
-                    f"{__name__}._now", return_value=datetime(2026, 7, 14, 10, 0)
-                ):
-                    text, error = task_update({"id": "1", "status": status})
-                self.assertFalse(error)
-                self.assertTrue(text.startswith(f"1 {emoji} Closed"))
+    def stored(self, ledger_id) -> dict:
+        return json.loads(self.ledger_path(ledger_id).read_text(encoding="utf-8"))
+
+    def item_ids(self, ledger_id, **arguments) -> list[str]:
+        items = self.ok("get_ledger", ledger_id=ledger_id, **arguments)["items"]
+        return [item["id"] for item in items]
+
+
+class HandleTest(LedgerCase):
+    def test_handle_shape_and_entropy(self):
+        """A handle is ldg_ plus 16 random bytes in unpadded base64url."""
+        handles = [self.new_ledger() for _ in range(30)]
+        self.assertEqual(len(set(handles)), 30)
+        for handle in handles:
+            self.assertRegex(handle, r"\Aldg_[A-Za-z0-9_-]{22}\Z")
+            raw = base64.urlsafe_b64decode(handle.removeprefix("ldg_") + "==")
+            self.assertEqual(len(raw), 16)
+
+    def test_malformed_handles_are_unknown_and_touch_no_disk(self):
+        """Handles are validated before any filesystem access."""
+        bad = [
+            "../x",
+            "ldg_../../../../etc/passwd",
+            "ldg_" + "a" * 21,
+            "ldg_" + "a" * 23,
+            "ldg_" + "a" * 21 + "/",
+            "LDG_" + "a" * 22,
+            "ldg_" + "a" * 22 + "\n",
+            "",
+            "x" * 5000,
+        ]
+        for handle in bad:
+            with self.subTest(handle=handle[:30]):
+                shown = handle[:64]
                 self.assertEqual(
-                    read_tasks(self.path)[0]["completed_at"], "2026-07-14 10:00"
+                    self.error("get_ledger", ledger_id=handle), unknown_message(shown)
                 )
-                self.assertEqual(task_list()[0], "2 ◻️ Open")
-                self.assertEqual(task_list(1)[0], f"1 {emoji} Closed\n2 ◻️ Open")
-                self.assertIsNone(
-                    _argument_error("TaskUpdate", {"id": "1", "status": status})
+                self.assertEqual(
+                    self.error("add_item", ledger_id=handle, content="x"),
+                    unknown_message(shown),
                 )
+                self.assertEqual(
+                    self.error(
+                        "update_item", ledger_id=handle, id="1", status="pending"
+                    ),
+                    unknown_message(shown),
+                )
+        self.assertFalse(self.home.exists())
 
-    def test_nested_numeric_order_and_hidden_ids_are_not_reused(self):
-        ids = ["4-10", "4-1-10", "5", "4-1-2", "4-1", "4", "4-2"]
-        tasks = [{"id": value, "content": "Item", "status": "pending"} for value in ids]
+    def test_traversal_handle_never_reads_a_neighbouring_file(self):
+        self.home.mkdir()
+        decoy = {"ledger_id": "x", "title": "Decoy", "items": []}
+        (self.home / "x.json").write_text(json.dumps(decoy))
         self.assertEqual(
-            [line.split()[0] for line in render_tasks(tasks).splitlines()],
-            ["4", "4-1", "4-1-2", "4-1-10", "4-2", "4-10", "5"],
+            self.error("get_ledger", ledger_id="../x"), unknown_message("../x")
         )
-        tasks[1].update(status="completed", completed_at="2000-01-01 00:00")
-        write_tasks(self.path, tasks)
-        self.assertNotIn("4-1-10", task_list()[0])
-        text, error = task_create({"content": "After hidden", "parent": "4-1"})
-        self.assertFalse(error)
-        self.assertIn("4-1-11 ◻️ After hidden", text)
 
-    def test_filter_order_rendering_and_legacy_fields(self):
-        tasks: list[Task] = [
-            {"id": "2", "content": "Second", "status": "blocked"},
-            {"id": "1-2", "content": "Child two", "status": "pending"},
-            {"id": "1", "content": "First", "status": "in_progress"},
-            {
-                "id": "1-1",
-                "content": "Child one",
-                "status": "completed",
-                "completed_at": "2026-07-14 01:00",
-            },
-            {
-                "id": "3",
-                "content": "Old",
-                "status": "completed",
-                "completed_at": "2026-07-13 23:59",
-            },
-            {"id": "4", "content": "Legacy", "status": "completed"},
-        ]
+    def test_unknown_well_formed_handle_leaves_no_lock_file(self):
+        self.new_ledger()
+        before = sorted(p.name for p in (self.home / "ledgers").iterdir())
+        self.error("add_item", ledger_id=UNKNOWN_HANDLE, content="x")
         self.assertEqual(
-            render_tasks(tasks).splitlines(),
+            sorted(p.name for p in (self.home / "ledgers").iterdir()), before
+        )
+
+
+class StorageTest(LedgerCase):
+    def test_root_resolution_order(self):
+        with mock.patch.dict(os.environ, {"MYTASK_HOME": "/a", "XDG_STATE_HOME": "/b"}):
+            self.assertEqual(_root(), Path("/a"))
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/b"}):
+            os.environ.pop("MYTASK_HOME")
+            self.assertEqual(_root(), Path("/b/mytask"))
+            os.environ.pop("XDG_STATE_HOME")
+            with mock.patch.object(Path, "home", return_value=Path("/h")):
+                self.assertEqual(_root(), Path("/h/.local/state/mytask"))
+
+    def test_directories_are_private_and_file_layout(self):
+        ledger_id = self.new_ledger("Layout")
+        self.add(ledger_id, "item")
+        for path in (self.home, self.home / "ledgers"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        names = sorted(p.name for p in (self.home / "ledgers").iterdir())
+        self.assertEqual(names, [f"{ledger_id}.json", f"{ledger_id}.lock"])
+        ledger = self.stored(ledger_id)
+        self.assertEqual(
+            list(ledger), ["ledger_id", "title", "created_at", "updated_at", "items"]
+        )
+        self.assertEqual(ledger["created_at"], "2026-10-17T09:00:00+09:00")
+
+    def test_conversation_and_project_environment_is_ignored(self):
+        project = self.temp_dir / "project"
+        project.mkdir()
+        env = {"CLAUDE_CODE_SESSION_ID": "s-1", "CLAUDE_PROJECT_DIR": str(project)}
+        self.enterContext(mock.patch.dict(os.environ, env))
+        self.enterContext(contextlib.chdir(project))
+        ledger_id = self.new_ledger()
+        self.assertTrue(self.ledger_path(ledger_id).exists())
+        self.assertEqual(list(project.iterdir()), [])
+
+    def test_storage_failure_is_reported_as_a_tool_error(self):
+        ledger_id = self.new_ledger()
+        with mock.patch(f"{__name__}._write_json", side_effect=OSError("disk full")):
+            text = self.error("add_item", ledger_id=ledger_id, content="x")
+        self.assertIn("disk full", text)
+        self.assertEqual(self.item_ids(ledger_id), [])
+
+    def test_concurrent_writers_never_share_an_item_id(self):
+        ledger_id = self.new_ledger()
+        results: list[dict] = []
+
+        def worker():
+            for _ in range(5):
+                results.append(
+                    call_tool(
+                        {
+                            "name": "add_item",
+                            "arguments": {"ledger_id": ledger_id, "content": "x"},
+                        }
+                    )
+                )
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertFalse([r for r in results if r["isError"]])
+        ids = sorted(r["structuredContent"]["item"]["id"] for r in results)
+        self.assertEqual(ids, sorted(str(n) for n in range(1, 41)))
+        self.assertEqual(len(self.stored(ledger_id)["items"]), 40)
+        leftovers = [p for p in (self.home / "ledgers").iterdir() if p.suffix == ".tmp"]
+        self.assertEqual(leftovers, [])
+
+
+class ToolsTest(LedgerCase):
+    def test_create_ledger(self):
+        result = self.call("create_ledger", title="  Ship the thing  ")
+        structured = result["structuredContent"]
+        self.assertEqual(
+            structured,
+            {
+                "ledger_id": structured["ledger_id"],
+                "title": "Ship the thing",
+                "created_at": "2026-10-17T09:00:00+09:00",
+                "expires_after_idle_days": 90,
+            },
+        )
+        text = result["content"][0]["text"]
+        self.assertTrue(
+            text.startswith(f"ledger {structured['ledger_id']} — Ship the thing")
+        )
+        self.assertIn("90 days", text)
+        self.assertEqual(self.stored(structured["ledger_id"])["items"], [])
+
+    def test_nested_numbering_and_ids_are_never_reused(self):
+        ledger_id = self.new_ledger()
+        ids = [
+            self.add(ledger_id, "A")["id"],
+            self.add(ledger_id, "B")["id"],
+            self.add(ledger_id, "A1", "1")["id"],
+            self.add(ledger_id, "A2", "1")["id"],
+            self.add(ledger_id, "A1a", "1-1")["id"],
+            self.add(ledger_id, "A1b", "1-1")["id"],
+        ]
+        self.assertEqual(ids, ["1", "2", "1-1", "1-2", "1-1-1", "1-1-2"])
+        self.update(ledger_id, "1-2", "completed")
+        self.update(ledger_id, "1-1-2", "skipped")
+        self.update(ledger_id, "2", "cancelled")
+        self.assertEqual(self.add(ledger_id, "A3", "1")["id"], "1-3")
+        self.assertEqual(self.add(ledger_id, "A1c", "1-1")["id"], "1-1-3")
+        self.assertEqual(self.add(ledger_id, "C")["id"], "3")
+        for _ in range(10):
+            last = self.add(ledger_id, "child", "3")["id"]
+        self.assertEqual(last, "3-10")
+
+    def test_add_item_with_unknown_parent_changes_nothing(self):
+        ledger_id = self.new_ledger()
+        self.add(ledger_id, "A")
+        before = self.ledger_path(ledger_id).read_bytes()
+        for parent in ("1-9", "9", "x"):
+            text = self.error(
+                "add_item", ledger_id=ledger_id, content="x", parent=parent
+            )
+            self.assertIn(f"'{parent}'", text)
+            self.assertIn("not found", text)
+        self.assertEqual(self.ledger_path(ledger_id).read_bytes(), before)
+
+    def test_item_fields_omit_absent_optionals(self):
+        ledger_id = self.new_ledger()
+        top = self.add(ledger_id, "Top")
+        child = self.add(ledger_id, "Child", "1")
+        stamp = "2026-10-17T09:00:00+09:00"
+        self.assertEqual(
+            top,
+            {
+                "id": "1",
+                "content": "Top",
+                "status": "pending",
+                "created_at": stamp,
+                "updated_at": stamp,
+            },
+        )
+        self.assertEqual(
+            list(child),
             [
-                "1 ▶️ First",
-                "  1-2 ◻️ Child two",
-                "2 🚧 Second",
+                "id",
+                "content",
+                "status",
+                "parent",
+                "created_at",
+                "updated_at",
+            ],
+        )
+        self.assertEqual(child["parent"], "1")
+
+    def test_starting_an_item_demotes_only_the_previous_in_progress(self):
+        ledger_id = self.new_ledger()
+        for content in "abcd":
+            self.add(ledger_id, content)
+        self.update(ledger_id, "1", "in_progress")
+        self.update(ledger_id, "3", "delegated", owner="agent-a")
+        self.advance(minutes=5)
+        out = self.update(ledger_id, "2", "in_progress")
+        self.assertEqual(out["demoted"], ["1"])
+        items = {item["id"]: item for item in self.stored(ledger_id)["items"]}
+        self.assertEqual(
+            {key: item["status"] for key, item in items.items()},
+            {"1": "pending", "2": "in_progress", "3": "delegated", "4": "pending"},
+        )
+        stamp = "2026-10-17T09:05:00+09:00"
+        self.assertEqual(items["1"]["updated_at"], stamp)
+        self.assertEqual(items["2"]["updated_at"], stamp)
+        self.assertEqual(items["3"]["updated_at"], "2026-10-17T09:00:00+09:00")
+        self.assertEqual(self.stored(ledger_id)["updated_at"], stamp)
+        self.assertEqual(self.update(ledger_id, "2", "in_progress")["demoted"], [])
+
+    def test_delegated_owner_is_kept_only_while_delegated(self):
+        ledger_id = self.new_ledger()
+        self.add(ledger_id, "Fix")
+        self.add(ledger_id, "Other")
+        out = self.update(ledger_id, "1", "delegated", owner="agent-a")
+        self.assertEqual(out["item"]["owner"], "agent-a")
+        self.assertEqual(out["demoted"], [])
+        self.assertEqual(
+            self.update(ledger_id, "1", "delegated")["item"]["owner"], "agent-a"
+        )
+        self.assertEqual(
+            self.update(ledger_id, "1", "delegated", owner="agent-b")["item"]["owner"],
+            "agent-b",
+        )
+        self.assertIn("[agent-b]", self.shown("get_ledger", ledger_id=ledger_id))
+        self.assertNotIn("owner", self.update(ledger_id, "1", "in_progress")["item"])
+        self.assertNotIn(
+            "owner", self.update(ledger_id, "2", "pending", owner="x")["item"]
+        )
+        self.assertNotIn("[", self.shown("get_ledger", ledger_id=ledger_id))
+
+    def test_closed_statuses_stamp_completed_at_and_reopening_clears_it(self):
+        ledger_id = self.new_ledger()
+        for content in "abcd":
+            self.add(ledger_id, content)
+        closes = [("1", "completed"), ("2", "cancelled"), ("3", "skipped")]
+        for item_id, status in closes:
+            self.advance(minutes=1)
+            item = self.update(ledger_id, item_id, status)["item"]
+            self.assertEqual(item["completed_at"], self.now.isoformat())
+        self.assertEqual(self.item_ids(ledger_id), ["4"])
+        self.assertEqual(self.item_ids(ledger_id, closed_limit=2), ["2", "3", "4"])
+        self.assertEqual(
+            self.item_ids(ledger_id, closed_limit=100), ["1", "2", "3", "4"]
+        )
+        text = self.shown("get_ledger", ledger_id=ledger_id, closed_limit=100)
+        for emoji in ("✅", "✖️", "⏭️"):
+            self.assertIn(emoji, text)
+        reopened = self.update(ledger_id, "1", "pending")["item"]
+        self.assertNotIn("completed_at", reopened)
+        self.assertEqual(self.item_ids(ledger_id), ["1", "4"])
+
+    def test_get_ledger_text_and_tree_order(self):
+        ledger_id = self.new_ledger("Tree")
+        self.assertEqual(
+            self.shown("get_ledger", ledger_id=ledger_id),
+            f"ledger {ledger_id} — Tree\n(no active items)",
+        )
+        self.add(ledger_id, "Parent")
+        self.add(ledger_id, "Other")
+        for _ in range(10):
+            self.add(ledger_id, "Child", "1")
+        self.add(ledger_id, "Grandchild", "1-2")
+        self.update(ledger_id, "1", "in_progress")
+        self.update(ledger_id, "1-1", "delegated", owner="agent-a")
+        self.assertEqual(
+            self.item_ids(ledger_id),
+            [
+                "1",
+                "1-1",
+                "1-2",
+                "1-2-1",
+                "1-3",
+                "1-4",
+                "1-5",
+                "1-6",
+                "1-7",
+                "1-8",
+                "1-9",
+                "1-10",
+                "2",
+            ],
+        )
+        lines = self.shown("get_ledger", ledger_id=ledger_id).splitlines()
+        stamp = "(2026-10-17 09:00)"
+        self.assertEqual(lines[0], f"ledger {ledger_id} — Tree")
+        self.assertEqual(lines[1], f"1 ▶️ Parent {stamp}")
+        self.assertEqual(lines[2], f"  1-1 🤖 Child [agent-a] {stamp}")
+        self.assertEqual(lines[3], f"  1-2 ◻️ Child {stamp}")
+        self.assertEqual(lines[4], f"    1-2-1 ◻️ Grandchild {stamp}")
+        self.assertEqual(lines[-1], f"2 ◻️ Other {stamp}")
+
+    def test_get_ledger_returns_compact_items_with_optional_fields(self):
+        ledger_id = self.new_ledger("Compact")
+        self.add(ledger_id, "A")
+        self.add(ledger_id, "A1", "1")
+        self.update(ledger_id, "1-1", "delegated", owner="agent-a")
+        self.update(ledger_id, "1", "completed")
+        out = self.ok("get_ledger", ledger_id=ledger_id, closed_limit=1)
+        self.assertEqual(list(out), ["ledger_id", "title", "updated_at", "items"])
+        self.assertEqual(
+            [list(item) for item in out["items"]],
+            [
+                ["id", "content", "status", "created_at", "updated_at", "completed_at"],
+                [
+                    "id",
+                    "content",
+                    "status",
+                    "parent",
+                    "owner",
+                    "created_at",
+                    "updated_at",
+                ],
             ],
         )
 
-    def test_compact_responses_and_recent_completion_window(self):
-        tasks = [
-            {"id": str(i), "content": "Old completion", "status": "completed",
-             "completed_at": "2026-07-14 01:00"}
-            for i in range(1, 101)
-        ]
-        # Completion recency, not ID, decides which completed entries are shown.
-        tasks[0]["completed_at"] = "2026-07-15 01:00"
-        tasks.append({"id": "101", "content": "Still blocked", "status": "blocked"})
-        write_tasks(self.path, tasks)
-        self.assertEqual(task_list()[0], "101 🚧 Still blocked")
-        recent = task_list(5)[0].splitlines()
-        self.assertEqual([line.split()[0] for line in recent],
-                         ["1", "97", "98", "99", "100", "101"])
-        created, error = task_create({"content": "New request"})
-        self.assertFalse(error)
-        self.assertEqual(len(created.splitlines()), 1)
-        self.assertTrue(created.startswith("102 ◻️ New request"))
-        updated, error = task_update({"id": "102", "status": "completed"})
-        self.assertFalse(error)
-        self.assertEqual(len(updated.splitlines()), 1)
-        self.assertTrue(updated.startswith("102 ✅ New request"))
-        self.assertEqual(task_list()[0], "101 🚧 Still blocked")
-        self.assertEqual(len(read_tasks(self.path)), 102)
-        for invalid in [-1, 101, True, "5", None]:
-            self.assertIsNotNone(_argument_error("TaskList", {"completed_limit": invalid}))
-        self.assertIsNone(_argument_error("TaskList", {"completed_limit": 5}))
+    def test_update_unknown_item_changes_nothing(self):
+        ledger_id = self.new_ledger()
+        self.add(ledger_id, "A")
+        before = self.ledger_path(ledger_id).read_bytes()
+        text = self.error(
+            "update_item", ledger_id=ledger_id, id="7", status="completed"
+        )
+        self.assertIn("'7'", text)
+        self.assertIn("get_ledger", text)
+        self.assertEqual(self.ledger_path(ledger_id).read_bytes(), before)
 
-    def test_protocol_sequence_unknown_method_and_notifications(self):
-        with mock.patch(f"{__name__}.scan_court_guard", return_value=[]):
-            initialized = dispatch(
+    def test_list_ledgers_orders_by_recent_update_and_counts_open_items(self):
+        first = self.new_ledger("First")
+        self.advance(minutes=1)
+        second = self.new_ledger("Second")
+        self.advance(minutes=1)
+        third = self.new_ledger("Third")
+        self.advance(minutes=1)
+        self.add(first, "open")
+        self.add(first, "done")
+        self.update(first, "2", "completed")
+        self.advance(minutes=1)
+        self.add(second, "open")
+        out = self.ok("list_ledgers")
+        self.assertEqual(
+            out["ledgers"],
+            [
                 {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {"protocolVersion": "test-version"},
-                }
-            )
-            self.assertEqual(
-                self._nested(initialized, "result", "protocolVersion"), "test-version"
-            )
-            self.assertIsNone(
-                dispatch({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            )
-            listed = dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-            tools = self._nested(listed, "result", "tools")
-            self.assertIsInstance(tools, list)
-            self.assertEqual(len(cast(list[object], tools)), 3)
-            created = dispatch(
+                    "ledger_id": second,
+                    "title": "Second",
+                    "updated_at": "2026-10-17T09:04:00+09:00",
+                    "open_count": 1,
+                },
                 {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "TaskCreate",
-                        "arguments": {"content": "Protocol task"},
+                    "ledger_id": first,
+                    "title": "First",
+                    "updated_at": "2026-10-17T09:03:00+09:00",
+                    "open_count": 1,
+                },
+                {
+                    "ledger_id": third,
+                    "title": "Third",
+                    "updated_at": "2026-10-17T09:02:00+09:00",
+                    "open_count": 0,
+                },
+            ],
+        )
+        self.assertEqual(
+            [row["title"] for row in self.ok("list_ledgers", limit=2)["ledgers"]],
+            ["Second", "First"],
+        )
+        text = self.shown("list_ledgers")
+        self.assertIn(f"{second} — Second", text)
+
+    def test_list_ledgers_default_limit_and_empty(self):
+        self.assertEqual(self.ok("list_ledgers"), {"ledgers": []})
+        self.assertEqual(self.shown("list_ledgers"), "(no ledgers)")
+        for _ in range(22):
+            self.new_ledger()
+        self.assertEqual(len(self.ok("list_ledgers")["ledgers"]), 20)
+        self.assertEqual(len(self.ok("list_ledgers", limit=50)["ledgers"]), 22)
+
+    def test_argument_errors_are_actionable_tool_errors(self):
+        ledger_id = self.new_ledger()
+        self.add(ledger_id, "A")
+        base = {"ledger_id": ledger_id}
+        cases = [
+            ("create_ledger", {}, "title"),
+            ("create_ledger", {"title": ""}, "title"),
+            ("create_ledger", {"title": "  "}, "title"),
+            ("create_ledger", {"title": 5}, "title"),
+            ("create_ledger", {"title": "x", "extra": 1}, "extra"),
+            ("add_item", {}, "ledger_id"),
+            ("add_item", {**base}, "content"),
+            ("add_item", {**base, "content": " "}, "content"),
+            ("add_item", {**base, "content": "x", "parent": 1}, "parent"),
+            ("update_item", {**base, "id": "1"}, "status"),
+            ("update_item", {**base, "id": "1", "status": "done"}, "status"),
+            ("update_item", {**base, "id": 1, "status": "pending"}, "id"),
+            (
+                "update_item",
+                {**base, "id": "1", "status": "delegated", "owner": 1},
+                "owner",
+            ),
+            ("get_ledger", {**base, "closed_limit": 101}, "closed_limit"),
+            ("get_ledger", {**base, "closed_limit": -1}, "closed_limit"),
+            ("get_ledger", {**base, "closed_limit": "3"}, "closed_limit"),
+            ("get_ledger", {**base, "closed_limit": True}, "closed_limit"),
+            ("list_ledgers", {"limit": 0}, "limit"),
+            ("list_ledgers", {"limit": 51}, "limit"),
+            ("list_ledgers", {"limit": 1.5}, "limit"),
+        ]
+        for name, arguments, mentioned in cases:
+            with self.subTest(name=name, arguments=arguments):
+                self.assertIn(mentioned, self.error(name, **arguments))
+        result = call_tool({"name": "list_ledgers", "arguments": []})
+        self.assertTrue(result["isError"])
+        self.assertIn("object", result["content"][0]["text"])
+        self.assertEqual(call_tool({"name": "list_ledgers"})["isError"], False)
+
+    def test_unknown_tool_is_an_invalid_params_rpc_error(self):
+        with self.assertRaises(RpcError) as caught:
+            call_tool({"name": "TaskList", "arguments": {}})
+        self.assertEqual(caught.exception.code, -32602)
+        with self.assertRaises(RpcError):
+            call_tool({"arguments": {}})
+
+
+class ExpiryTest(LedgerCase):
+    def test_ttl_days_from_environment(self):
+        cases = [
+            ("30", 30),
+            ("1", 1),
+            ("0", 90),
+            ("-3", 90),
+            ("abc", 90),
+            ("", 90),
+            ("2.5", 90),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                with mock.patch.dict(os.environ, {"MYTASK_LEDGER_TTL_DAYS": value}):
+                    self.assertEqual(_ttl_days(), expected)
+        self.assertEqual(_ttl_days(), 90)
+        self.set_ttl("12")
+        self.assertEqual(
+            self.ok("create_ledger", title="t")["expires_after_idle_days"], 12
+        )
+
+    def test_unknown_and_expired_are_told_apart(self):
+        self.set_ttl("2")
+        ledger_id = self.new_ledger()
+        self.advance(days=2)
+        self.ok("get_ledger", ledger_id=ledger_id)
+        self.advance(seconds=1)
+        expired = expired_message(ledger_id, 2)
+        self.assertEqual(self.error("get_ledger", ledger_id=ledger_id), expired)
+        self.assertEqual(
+            self.error("add_item", ledger_id=ledger_id, content="x"), expired
+        )
+        self.assertEqual(
+            self.error("update_item", ledger_id=ledger_id, id="1", status="pending"),
+            expired,
+        )
+        self.assertEqual(
+            self.error("get_ledger", ledger_id=UNKNOWN_HANDLE),
+            unknown_message(UNKNOWN_HANDLE),
+        )
+
+    def test_updates_extend_life_but_reads_do_not(self):
+        self.set_ttl("2")
+        ledger_id = self.new_ledger()
+        self.advance(days=1)
+        self.add(ledger_id, "touch")
+        self.advance(days=1, hours=12)
+        self.ok("get_ledger", ledger_id=ledger_id)
+        self.assertEqual(
+            self.stored(ledger_id)["updated_at"], "2026-10-18T09:00:00+09:00"
+        )
+        self.advance(days=1)
+        self.assertEqual(
+            self.error("get_ledger", ledger_id=ledger_id), expired_message(ledger_id, 2)
+        )
+
+    def test_backdated_updated_at_expires_under_the_default_ttl(self):
+        ledger_id = self.new_ledger()
+        ledger = self.stored(ledger_id)
+        ledger["updated_at"] = "2026-07-01T09:00:00+09:00"
+        self.ledger_path(ledger_id).write_text(json.dumps(ledger))
+        self.assertEqual(
+            self.error("get_ledger", ledger_id=ledger_id),
+            expired_message(ledger_id, 90),
+        )
+
+    def test_sweep_on_create_moves_expired_ledgers_to_tombstones(self):
+        self.set_ttl("2")
+        old = self.new_ledger("Old")
+        self.add(old, "work")
+        lock = self.home / "ledgers" / f"{old}.lock"
+        self.assertTrue(lock.exists())
+        self.advance(days=1)
+        live = self.new_ledger("Live")
+        self.advance(days=1, seconds=1)
+        self.assertTrue(self.ledger_path(old).exists())
+        trigger = self.new_ledger("Trigger")
+        self.assertFalse(self.ledger_path(old).exists())
+        self.assertFalse(lock.exists())
+        tombstone = json.loads((self.home / "expired" / f"{old}.json").read_text())
+        self.assertEqual(
+            tombstone,
+            {
+                "ledger_id": old,
+                "title": "Old",
+                "expired_at": "2026-10-19T09:00:01+09:00",
+            },
+        )
+        self.assertEqual(
+            self.error("get_ledger", ledger_id=old), expired_message(old, 2)
+        )
+        self.assertTrue(self.ledger_path(live).exists())
+        self.assertTrue(self.ledger_path(trigger).exists())
+
+    def test_sweep_on_list_hides_and_tombstones_expired_ledgers(self):
+        self.set_ttl("1")
+        old = self.new_ledger("Old")
+        self.advance(hours=12)
+        live = self.new_ledger("Live")
+        self.advance(hours=12, seconds=1)
+        listed = self.ok("list_ledgers")["ledgers"]
+        self.assertEqual([row["ledger_id"] for row in listed], [live])
+        self.assertFalse(self.ledger_path(old).exists())
+        self.assertTrue((self.home / "expired" / f"{old}.json").exists())
+
+    def test_tombstones_are_deleted_after_a_year(self):
+        self.set_ttl("1")
+        old = self.new_ledger("Old")
+        self.advance(days=2)
+        self.ok("list_ledgers")
+        self.advance(days=365)
+        self.ok("list_ledgers")
+        self.assertEqual(
+            self.error("get_ledger", ledger_id=old), expired_message(old, 1)
+        )
+        self.advance(seconds=1)
+        self.ok("list_ledgers")
+        self.assertEqual(self.error("get_ledger", ledger_id=old), unknown_message(old))
+        self.assertEqual(list((self.home / "expired").iterdir()), [])
+
+
+class SchemaTest(LedgerCase):
+    def test_validator_rejects_what_the_schema_forbids(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "count": {"type": "integer", "minimum": 0, "maximum": 3},
+                "kind": {"type": "string", "enum": ["a", "b"]},
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"n": {"type": "integer"}},
+                        "required": ["n"],
+                        "additionalProperties": False,
                     },
-                }
+                },
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        }
+        self.assertIsNone(
+            schema_error(
+                schema, {"name": "x", "count": 3, "kind": "b", "rows": [{"n": 1}]}
             )
-            self.assertFalse(self._nested(created, "result", "isError"))
-            listed_tasks = dispatch(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "tools/call",
-                    "params": {"name": "TaskList", "arguments": {}},
-                }
-            )
-            result = self._nested(listed_tasks, "result")
-            self.assertIn("Protocol task", json.dumps(result))
-        unknown = dispatch({"jsonrpc": "2.0", "id": 5, "method": "nope"})
-        self.assertEqual(self._nested(unknown, "error", "code"), -32601)
-        self.assertIsNone(dispatch({"jsonrpc": "2.0", "method": "ping"}))
-
-    @staticmethod
-    def _nested(value: object, *keys: str) -> object:
-        for key in keys:
-            if not isinstance(value, dict):
-                raise AssertionError(f"Expected object before key {key!r}")
-            value = cast(dict[str, object], value)[key]
-        return value
-
-    def _pid_file(self, pid: int, **record: object) -> None:
-        sessions = Path(self.temp_dir) / "sessions"
-        sessions.mkdir(exist_ok=True)
-        (sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, **record}))
-
-    def _process_tree(self, stats: dict[int, tuple[int, str]]):
-        # Maps pid -> (ppid, starttime) as /proc would report them.
-        def fake(pid: int) -> list[str] | None:
-            if pid not in stats:
-                return None
-            ppid, start = stats[pid]
-            return ["S", str(ppid), *["0"] * 17, start]
-
-        return mock.patch(f"{__name__}._proc_stat", side_effect=fake)
-
-    def test_live_session_from_pid_file_overrides_spawn_time_environment(self):
-        # Resume keeps the MCP env on the startup ID while hooks see the live one.
-        self._pid_file(200, sessionId="live-session", procStart="555")
-        with (
-            mock.patch(f"{__name__}.os.getppid", return_value=100),
-            self._process_tree({100: (200, "1"), 200: (1, "555")}),
-        ):
-            self.assertEqual(_session_id(), "live-session")
-            task_create({"content": "Seen by hooks"})
-        self.assertIn("Seen by hooks", _task_path("live-session").read_text())
-        self.assertFalse(self.path.exists())
-
-    def test_unusable_pid_file_falls_back_to_environment(self):
-        # A reused PID (start time differs) and an unsafe file name are both rejected.
-        for record in (
-            {"sessionId": "live", "procStart": "999"},
-            {"sessionId": "../escape", "procStart": "555"},
-            {"sessionId": 7, "procStart": "555"},
-        ):
-            with self.subTest(record=record):
-                self._pid_file(200, **record)
-                with (
-                    mock.patch(f"{__name__}.os.getppid", return_value=200),
-                    self._process_tree({200: (1, "555")}),
-                ):
-                    self.assertIsNone(_live_claude_session_id())
-                    self.assertEqual(_session_id(), "test-session")
-        with mock.patch(f"{__name__}.os.getppid", return_value=300):
-            self.assertEqual(_session_id(), "test-session")
-
-    def test_court_guard_fails_open(self):
-        with (
-            mock.patch(f"{__name__}.glob.glob", return_value=["transcript.jsonl"]),
-            mock.patch(f"{__name__}.shutil.which", return_value=None),
-            mock.patch(f"{__name__}.subprocess.run", side_effect=OSError("missing")),
-        ):
-            self.assertEqual(scan_court_guard(), [])
-
-    def test_serve_skips_broken_json(self):
-        stdin = io.StringIO('not-json\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
-        stdout = io.StringIO()
-        serve(stdin, stdout)
-        self.assertEqual(json.loads(stdout.getvalue())["result"], {})
-
-    def test_codex_threads_are_isolated_and_claude_environment_is_ignored(self):
-        with (
-            mock.patch(f"{__name__}.CLIENT", "codex"),
-            mock.patch.object(Path, "cwd", return_value=Path(self.temp_dir)),
-        ):
-            created = _call_tool(
-                {
-                    "name": "TaskCreate",
-                    "arguments": {"content": "Codex work"},
-                    "_meta": {"threadId": "thread-a"},
-                }
-            )
-            self.assertFalse(created["isError"])
-            other = _call_tool({"name": "TaskList", "_meta": {"threadId": "thread-b"}})
-            self.assertNotIn("Codex work", json.dumps(other))
-            same = _call_tool({"name": "TaskList", "_meta": {"threadId": "thread-a"}})
-            self.assertIn("Codex work", json.dumps(same))
-            self.assertIsNone(CODEX_THREAD.get())
-            self.assertFalse(self.path.exists())
-            self.assertTrue(_task_path("thread-a").exists())
-
-    def test_codex_rejects_missing_or_unsafe_identity_without_touching_storage(self):
-        with (
-            mock.patch(f"{__name__}.CLIENT", "codex"),
-            mock.patch(f"{__name__}.read_tasks") as reader,
-            mock.patch(f"{__name__}.write_tasks") as writer,
-            mock.patch(f"{__name__}.glob.glob") as transcripts,
-            mock.patch(f"{__name__}._live_claude_session_id") as pid_file,
-        ):
-            for meta in (None, {}, {"threadId": "../other"}, {"threadId": 1}):
-                result = _call_tool({"name": "TaskList", "_meta": meta})
-                self.assertTrue(result["isError"])
-            _call_tool({"name": "TaskList", "_meta": {"threadId": "thread-a"}})
-            reader.assert_called_once()
-            writer.assert_not_called()
-            transcripts.assert_not_called()
-            pid_file.assert_not_called()
-
-    def test_codex_stdio_create_update_and_resume(self):
-        command = [
-            sys.executable,
-            "-B",
-            str(Path(__file__).resolve()),
-            "--client",
-            "codex",
+        )
+        bad = [
+            ({}, "name"),
+            ({"name": 1}, "name"),
+            ({"name": "x", "count": True}, "count"),
+            ({"name": "x", "count": 4}, "count"),
+            ({"name": "x", "count": -1}, "count"),
+            ({"name": "x", "kind": "c"}, "kind"),
+            ({"name": "x", "other": 1}, "other"),
+            ({"name": "x", "rows": [{"n": 1}, {"n": "2"}]}, "rows[1].n"),
+            ({"name": "x", "rows": [{}]}, "rows[0].n"),
+            ([], "object"),
         ]
+        for value, mentioned in bad:
+            with self.subTest(value=value):
+                self.assertIn(mentioned, schema_error(schema, value) or "")
+
+    def test_every_structured_result_conforms_to_its_output_schema(self):
+        """Each tool's structuredContent has exactly the required keys and types."""
+        schemas = {tool["name"]: tool["outputSchema"] for tool in _tools()}
+        self.assertEqual(list(schemas), TOOL_NAMES)
+        expected_keys = {
+            "create_ledger": {
+                "ledger_id",
+                "title",
+                "created_at",
+                "expires_after_idle_days",
+            },
+            "add_item": {"ledger_id", "item"},
+            "update_item": {"ledger_id", "item", "demoted"},
+            "get_ledger": {"ledger_id", "title", "updated_at", "items"},
+            "list_ledgers": {"ledgers"},
+        }
+        ledger_id = self.new_ledger("Schema")
+        self.add(ledger_id, "A")
+        self.add(ledger_id, "A1", "1")
+        self.update(ledger_id, "1-1", "delegated", owner="agent-a")
+        self.update(ledger_id, "1", "completed")
+        outputs = {
+            "create_ledger": self.ok("create_ledger", title="Schema 2"),
+            "add_item": self.ok(
+                "add_item", ledger_id=ledger_id, content="B", parent="1"
+            ),
+            "update_item": self.ok(
+                "update_item", ledger_id=ledger_id, id="1-2", status="in_progress"
+            ),
+            "get_ledger": self.ok("get_ledger", ledger_id=ledger_id, closed_limit=5),
+            "list_ledgers": self.ok("list_ledgers"),
+        }
+        for name, structured in outputs.items():
+            with self.subTest(name=name):
+                self.assertEqual(set(structured), expected_keys[name])
+                self.assertEqual(set(schemas[name]["required"]), expected_keys[name])
+                self.assertFalse(schemas[name]["additionalProperties"])
+                self.assertIsNone(schema_error(schemas[name], structured))
+        self.assertTrue(
+            {"owner", "parent", "completed_at"}
+            <= {key for item in outputs["get_ledger"]["items"] for key in item}
+        )
+        broken = {**outputs["list_ledgers"], "ledgers": [{"ledger_id": 1}]}
+        self.assertIsNotNone(schema_error(schemas["list_ledgers"], broken))
+
+
+class ServerCase(LedgerCase):
+    def setUp(self):
+        super().setUp()
+        self.stderr = io.StringIO()
+        self.enterContext(contextlib.redirect_stderr(self.stderr))
+        self.server = Server()
+
+    def rpc(self, method, params, request_id=7):
+        message = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        }
+        response = self.server.handle(message)
+        assert response is not None
+        self.assertEqual(response["id"], request_id)
+        return response
+
+    def modern(self, method, **params):
+        return self.rpc(method, {**params, "_meta": TEST_META})
+
+    def legacy(self, method, **params):
+        return self.rpc(method, params)
+
+    def initialize(self, version="2025-11-25"):
+        params = {
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": {"name": "t"},
+        }
+        return self.result(self.legacy("initialize", **params))
+
+    def result(self, response) -> dict:
+        self.assertNotIn("error", response, response)
+        return response["result"]
+
+    def failure(self, response) -> dict:
+        self.assertNotIn("result", response, response)
+        return response["error"]
+
+
+class ResourcesTest(ServerCase):
+    def test_template_list(self):
+        result = self.result(self.modern("resources/templates/list"))
+        self.assertEqual(len(result["resourceTemplates"]), 1)
+        template = result["resourceTemplates"][0]
+        self.assertEqual(
+            {k: template[k] for k in ("uriTemplate", "name", "title", "mimeType")},
+            {
+                "uriTemplate": "mytask://ledger/{ledger_id}",
+                "name": "ledger",
+                "title": "mytask ledger",
+                "mimeType": "application/json",
+            },
+        )
+        self.assertTrue(template["description"])
+
+    def test_list_is_recent_first_live_only_and_capped_at_fifty(self):
+        self.set_ttl("30")
+        stale = self.new_ledger("Stale")
+        self.advance(days=31)
+        ids = []
+        for number in range(52):
+            self.advance(seconds=1)
+            ids.append(self.new_ledger(f"L{number}"))
+        resources = self.result(self.modern("resources/list"))["resources"]
+        self.assertEqual(len(resources), 50)
+        self.assertEqual([r["name"] for r in resources], ids[::-1][:50])
+        self.assertNotIn(stale, [r["name"] for r in resources])
+        self.assertEqual(
+            resources[0],
+            {
+                "uri": f"mytask://ledger/{ids[-1]}",
+                "name": ids[-1],
+                "title": "L51",
+                "mimeType": "application/json",
+            },
+        )
+
+    def test_read_returns_the_full_ledger_json(self):
+        ledger_id = self.new_ledger("日本語の計画")
+        self.add(ledger_id, "親")
+        self.add(ledger_id, "子", "1")
+        self.update(ledger_id, "1-1", "completed")
+        uri = f"mytask://ledger/{ledger_id}"
+        result = self.result(self.modern("resources/read", uri=uri))
+        self.assertEqual(len(result["contents"]), 1)
+        content = result["contents"][0]
+        self.assertEqual(
+            (content["uri"], content["mimeType"]), (uri, "application/json")
+        )
+        self.assertEqual(json.loads(content["text"]), self.stored(ledger_id))
+        self.assertIn("日本語の計画", content["text"])
+        self.assertEqual(len(json.loads(content["text"])["items"]), 2)
+
+    def test_read_failures_use_the_era_specific_not_found_code(self):
+        self.set_ttl("1")
+        expired = self.new_ledger()
+        self.advance(days=2)
+        cases = [
+            (f"mytask://ledger/{UNKNOWN_HANDLE}", "unknown"),
+            (f"mytask://ledger/{expired}", "expired"),
+            ("mytask://ledger/../x", "unknown"),
+            ("mytask://ledger/", "unknown"),
+            ("file:///etc/passwd", "unknown"),
+            (f"mytask://other/{UNKNOWN_HANDLE}", "unknown"),
+        ]
+        for era, code in (("modern", -32602), ("legacy", -32002)):
+            if era == "legacy":
+                self.initialize()
+            send = self.modern if era == "modern" else self.legacy
+            for uri, reason in cases:
+                with self.subTest(era=era, uri=uri):
+                    error = self.failure(send("resources/read", uri=uri))
+                    self.assertEqual(error["code"], code)
+                    self.assertEqual(error["message"], "Resource not found")
+                    self.assertEqual(error["data"], {"uri": uri, "reason": reason})
+        self.assertEqual(self.failure(self.legacy("resources/read"))["code"], -32602)
+
+
+class PromptsTest(ServerCase):
+    def test_list(self):
+        prompts = {
+            p["name"]: p for p in self.result(self.modern("prompts/list"))["prompts"]
+        }
+        self.assertEqual(list(prompts), ["plan", "review"])
+        self.assertEqual(prompts["plan"]["title"], "Plan with mytask")
+        self.assertNotIn("arguments", prompts["plan"])
+        self.assertEqual(prompts["review"]["title"], "Review a mytask ledger")
+        arguments = prompts["review"]["arguments"]
+        self.assertEqual(
+            [(a["name"], a["required"]) for a in arguments], [("ledger_id", True)]
+        )
+
+    def test_plan_is_one_japanese_user_message(self):
+        result = self.result(self.modern("prompts/get", name="plan"))
+        self.assertEqual(len(result["messages"]), 1)
+        message = result["messages"][0]
+        self.assertEqual(message["role"], "user")
+        self.assertEqual(message["content"]["type"], "text")
+        self.assertEqual(message["content"]["text"], EXPECTED_PLAN)
+
+    def test_review_embeds_the_ledger_then_the_checklist(self):
+        ledger_id = self.new_ledger("Review me")
+        self.add(ledger_id, "A")
+        result = self.result(
+            self.modern(
+                "prompts/get", name="review", arguments={"ledger_id": ledger_id}
+            )
+        )
+        first, second = result["messages"]
+        self.assertEqual((first["role"], second["role"]), ("user", "user"))
+        resource = first["content"]["resource"]
+        self.assertEqual(first["content"]["type"], "resource")
+        self.assertEqual(resource["uri"], f"mytask://ledger/{ledger_id}")
+        self.assertEqual(resource["mimeType"], "application/json")
+        self.assertEqual(json.loads(resource["text"]), self.stored(ledger_id))
+        self.assertEqual(second["content"]["type"], "text")
+        self.assertEqual(second["content"]["text"], EXPECTED_REVIEW)
+
+    def test_errors_are_invalid_params(self):
+        self.set_ttl("1")
+        expired = self.new_ledger()
+        self.advance(days=2)
+        cases = [
+            ({"name": "nope"}, None),
+            ({"name": "review"}, None),
+            ({"name": "review", "arguments": {}}, None),
+            ({"name": "review", "arguments": {"ledger_id": 5}}, None),
+            ({"name": "review", "arguments": {"ledger_id": UNKNOWN_HANDLE}}, "unknown"),
+            ({"name": "review", "arguments": {"ledger_id": "../x"}}, "unknown"),
+            ({"name": "review", "arguments": {"ledger_id": expired}}, "expired"),
+            ({}, None),
+        ]
+        for params, reason in cases:
+            with self.subTest(params=params):
+                error = self.failure(self.modern("prompts/get", **params))
+                self.assertEqual(error["code"], -32602)
+                if reason:
+                    self.assertEqual(error["data"]["reason"], reason)
+
+
+class ProtocolTest(ServerCase):
+    def test_modern_results_carry_the_required_fields(self):
+        """Spec versioning and caching: resultType, serverInfo, ttlMs, cacheScope."""
+        ledger_id = self.new_ledger()
+        uri = f"mytask://ledger/{ledger_id}"
         calls = [
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            ("server/discover", {}, (300000, "public")),
+            ("tools/list", {}, (300000, "public")),
+            ("prompts/list", {}, (300000, "public")),
+            ("resources/templates/list", {}, (300000, "public")),
+            ("resources/list", {}, (0, "private")),
+            ("resources/read", {"uri": uri}, (0, "private")),
+            ("tools/call", {"name": "list_ledgers", "arguments": {}}, None),
+            ("prompts/get", {"name": "plan"}, None),
+            ("ping", {}, None),
         ]
-        for name, arguments in [
-            ("TaskCreate", {"content": "Verify Codex task tracking"}),
-            ("TaskUpdate", {"id": "1", "status": "in_progress"}),
-            ("TaskUpdate", {"id": "1", "status": "completed"}),
+        for method, params, cache in calls:
+            with self.subTest(method=method):
+                result = self.result(self.modern(method, **params))
+                self.assertEqual(result["resultType"], "complete")
+                self.assertEqual(result["_meta"], SERVER_INFO_META)
+                if cache is None:
+                    self.assertNotIn("ttlMs", result)
+                    self.assertNotIn("cacheScope", result)
+                else:
+                    self.assertEqual((result["ttlMs"], result["cacheScope"]), cache)
+
+    def test_server_discover(self):
+        result = self.result(self.modern("server/discover"))
+        self.assertEqual(result["supportedVersions"], ["2026-07-28"])
+        self.assertEqual(
+            result["capabilities"], {"tools": {}, "resources": {}, "prompts": {}}
+        )
+        self.initialize()
+        self.assertEqual(self.failure(self.legacy("server/discover"))["code"], -32601)
+
+    def test_unsupported_modern_version_is_rejected_with_supported_list(self):
+        for requested in ("2025-11-25", "2099-01-01", 5, None):
+            with self.subTest(requested=requested):
+                meta = {
+                    **TEST_META,
+                    "io.modelcontextprotocol/protocolVersion": requested,
+                }
+                error = self.failure(self.rpc("tools/list", {"_meta": meta}))
+                self.assertEqual(error["code"], -32022)
+                self.assertEqual(error["message"], "Unsupported protocol version")
+                self.assertEqual(
+                    error["data"], {"supported": ["2026-07-28"], "requested": requested}
+                )
+
+    def test_modern_request_without_client_capabilities_is_invalid_params(self):
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+        self.assertEqual(
+            self.failure(self.rpc("tools/list", {"_meta": meta}))["code"], -32602
+        )
+
+    def test_request_without_meta_or_initialize_is_rejected_except_ping(self):
+        for method in (
+            "tools/list",
+            "tools/call",
+            "resources/list",
+            "prompts/list",
+            "server/discover",
+            "nope",
+        ):
+            with self.subTest(method=method):
+                error = self.failure(self.legacy(method))
+                self.assertEqual(error["code"], -32602)
+                self.assertIn("_meta", error["message"])
+        self.assertEqual(self.result(self.legacy("ping")), {})
+        self.assertEqual(self.failure(self.rpc("tools/list", "junk"))["code"], -32602)
+
+    def test_initialize_negotiates_a_legacy_version(self):
+        for requested, expected in [
+            ("2025-11-25", "2025-11-25"),
+            ("2025-06-18", "2025-06-18"),
+            ("2025-03-26", "2025-03-26"),
+            ("2024-11-05", "2024-11-05"),
+            ("2026-07-28", "2025-11-25"),
+            ("1999-01-01", "2025-11-25"),
+            (None, "2025-11-25"),
         ]:
-            calls.append(
-                {
-                    "jsonrpc": "2.0",
-                    "id": len(calls) + 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": name,
-                        "arguments": arguments,
-                        "_meta": {"threadId": "stdio-thread"},
-                    },
-                }
-            )
-        result = subprocess.run(
-            command,
-            input="".join(json.dumps(call) + "\n" for call in calls),
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=self.temp_dir,
+            with self.subTest(requested=requested):
+                result = self.initialize(requested)
+                self.assertEqual(result["protocolVersion"], expected)
+                self.assertEqual(
+                    result["capabilities"],
+                    {"tools": {}, "resources": {}, "prompts": {}},
+                )
+                self.assertEqual(
+                    result["serverInfo"], {"name": "mytask", "version": "2.0.0"}
+                )
+                self.assertIn("create_ledger", result["instructions"])
+                self.assertNotIn("resultType", result)
+
+    def test_legacy_requests_after_initialize_have_plain_result_shapes(self):
+        self.initialize()
+        ledger_id = self.new_ledger()
+        calls = [
+            ("tools/list", {}),
+            ("prompts/list", {}),
+            ("resources/list", {}),
+            ("resources/templates/list", {}),
+            ("resources/read", {"uri": f"mytask://ledger/{ledger_id}"}),
+            (
+                "tools/call",
+                {"name": "get_ledger", "arguments": {"ledger_id": ledger_id}},
+            ),
+            ("prompts/get", {"name": "plan"}),
+            ("ping", {}),
+        ]
+        for method, params in calls:
+            with self.subTest(method=method):
+                result = self.result(self.legacy(method, **params))
+                self.assertTrue(
+                    {"resultType", "ttlMs", "cacheScope", "_meta"}.isdisjoint(result)
+                )
+        self.assertIn("resultType", self.result(self.modern("tools/list")))
+
+    def test_notifications_and_stray_messages_are_never_answered(self):
+        for method in (
+            "notifications/initialized",
+            "notifications/cancelled",
+            "tools/list",
+            "ping",
+        ):
+            for params in ({}, {"_meta": TEST_META}):
+                message = {"jsonrpc": "2.0", "method": method, "params": params}
+                self.assertIsNone(self.server.handle(message))
+        self.assertIsNone(self.server.handle({"jsonrpc": "2.0", "id": 3, "result": {}}))
+        for junk in (None, [], "x", 3):
+            self.assertIsNone(self.server.handle(junk))
+
+    def test_unknown_methods_are_method_not_found_in_both_eras(self):
+        self.assertEqual(self.failure(self.modern("tasks/list"))["code"], -32601)
+        self.initialize()
+        self.assertEqual(
+            self.failure(self.legacy("completion/complete"))["code"], -32601
         )
-        responses = [json.loads(line)["result"] for line in result.stdout.splitlines()]
-        self.assertEqual(len(responses), 5)
-        self.assertIn("review your own plan", responses[0]["instructions"])
-        self.assertEqual(len(responses[1]["tools"]), 3)
-        self.assertTrue(all(not response["isError"] for response in responses[2:]))
-        resumed = subprocess.run(
-            command,
-            input=json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "TaskList",
-                        "arguments": {"completed_limit": 5},
-                        "_meta": {"threadId": "stdio-thread"},
-                    },
-                }
-            )
-            + "\n",
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=self.temp_dir,
+
+    def test_each_era_is_logged_once_to_stderr(self):
+        self.modern("tools/list")
+        self.modern("tools/list")
+        self.initialize("2025-06-18")
+        self.legacy("tools/list")
+        self.assertEqual(
+            self.stderr.getvalue().splitlines(),
+            [
+                "mytask: serving modern protocol 2026-07-28",
+                "mytask: serving legacy protocol 2025-06-18",
+            ],
         )
-        self.assertIn("✅", resumed.stdout)
-        self.assertIn("Verify Codex task tracking", resumed.stdout)
+
+    def test_instructions_fit_the_client_limit_and_lead_with_the_contract(self):
+        self.set_ttl("45")
+        text = self.initialize()["instructions"]
+        self.assertLessEqual(len(text), 4096)
+        head = text[:512]
+        for phrase in ("create_ledger", "ledger_id", "list_ledgers", "never adopt"):
+            self.assertIn(phrase, head)
+        for phrase in (
+            "mytask skill",
+            "in_progress",
+            "delegated",
+            "blocked",
+            "cannot be edited",
+        ):
+            self.assertIn(phrase, text)
+        self.assertIn("45 days", text)
+        discovered = self.result(self.modern("server/discover"))["instructions"]
+        self.assertEqual(discovered, text)
+
+    def test_tools_list_declares_schemas_and_annotations(self):
+        self.set_ttl("45")
+        tools = self.result(self.modern("tools/list"))["tools"]
+        self.assertEqual([tool["name"] for tool in tools], TOOL_NAMES)
+        hints = {
+            "create_ledger": (False, False),
+            "add_item": (False, False),
+            "update_item": (False, True),
+            "get_ledger": (True, True),
+            "list_ledgers": (True, True),
+        }
+        by_name = {tool["name"]: tool for tool in tools}
+        for name, (read_only, idempotent) in hints.items():
+            tool = by_name[name]
+            with self.subTest(name=name):
+                self.assertEqual(
+                    set(tool),
+                    {
+                        "name",
+                        "title",
+                        "description",
+                        "inputSchema",
+                        "outputSchema",
+                        "annotations",
+                    },
+                )
+                self.assertTrue(tool["title"] and tool["description"])
+                self.assertIs(tool["inputSchema"]["additionalProperties"], False)
+                self.assertEqual(
+                    tool["annotations"],
+                    {
+                        "readOnlyHint": read_only,
+                        "destructiveHint": False,
+                        "idempotentHint": idempotent,
+                        "openWorldHint": False,
+                    },
+                )
+        schemas = {name: tool["inputSchema"] for name, tool in by_name.items()}
+        self.assertEqual(schemas["create_ledger"]["required"], ["title"])
+        self.assertEqual(schemas["add_item"]["required"], ["ledger_id", "content"])
+        self.assertEqual(
+            set(schemas["add_item"]["properties"]), {"ledger_id", "content", "parent"}
+        )
+        self.assertEqual(
+            schemas["update_item"]["required"], ["ledger_id", "id", "status"]
+        )
+        self.assertEqual(
+            schemas["update_item"]["properties"]["status"]["enum"],
+            [
+                "pending",
+                "in_progress",
+                "delegated",
+                "blocked",
+                "completed",
+                "cancelled",
+                "skipped",
+            ],
+        )
+        closed = schemas["get_ledger"]["properties"]["closed_limit"]
+        self.assertEqual(
+            (closed["minimum"], closed["maximum"], closed["default"]), (0, 100, 0)
+        )
+        limit = schemas["list_ledgers"]["properties"]["limit"]
+        self.assertEqual(
+            (limit["minimum"], limit["maximum"], limit["default"]), (1, 50, 20)
+        )
+        self.assertNotIn("required", schemas["list_ledgers"])
+        description = by_name["create_ledger"]["description"]
+        for phrase in (
+            "45 days",
+            "ledger_id",
+            "list_ledgers",
+            "never adopt",
+            "every other mytask tool",
+        ):
+            self.assertIn(phrase, description)
+
+    def test_unknown_tool_name_is_an_rpc_error(self):
+        error = self.failure(self.modern("tools/call", name="TaskList", arguments={}))
+        self.assertEqual(error["code"], -32602)
+
+    def test_usage_error_for_removed_client_flag(self):
+        for argv in (["--client", "codex"], ["--nope"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(_main(argv), 2)
+        self.assertIn("Usage: mytask", self.stderr.getvalue())
+
+
+class ServerProcess:
+    """A real mytask subprocess speaking newline-delimited JSON-RPC."""
+
+    def __init__(self, home: Path):
+        env = {**os.environ, "MYTASK_HOME": str(home)}
+        env.pop("MYTASK_LEDGER_TTL_DAYS", None)
+        self.proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve())],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        self.stdin = cast(TextIO, self.proc.stdin)
+        self.stdout = cast(TextIO, self.proc.stdout)
+        self.watchdog = threading.Timer(60, self.proc.kill)
+        self.watchdog.start()
+        self.lines: list[str] = []
+        self.last_id = 0
+        self.stderr = ""
+        self.leftover = ""
+        self.returncode: int | None = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.stdin.close()
+        self.returncode = self.proc.wait(timeout=30)
+        self.leftover = self.stdout.read()
+        self.stderr = cast(TextIO, self.proc.stderr).read()
+        self.watchdog.cancel()
+        for stream in (self.stdout, self.proc.stderr):
+            if stream:
+                stream.close()
+
+    def write(self, line: str) -> None:
+        self.stdin.write(line + "\n")
+        self.stdin.flush()
+
+    def notify(self, method: str, params: dict | None = None) -> None:
+        self.write(
+            json.dumps({"jsonrpc": "2.0", "method": method, "params": params or {}})
+        )
+
+    def request(
+        self, method: str, params: dict | None = None, modern: bool = True
+    ) -> dict:
+        self.last_id += 1
+        body = {**(params or {}), **({"_meta": TEST_META} if modern else {})}
+        message = {
+            "jsonrpc": "2.0",
+            "id": self.last_id,
+            "method": method,
+            "params": body,
+        }
+        self.write(json.dumps(message))
+        line = self.stdout.readline()
+        self.lines.append(line)
+        response = json.loads(line)
+        assert response["id"] == self.last_id, response
+        return response
+
+    def tool(self, name: str, modern: bool = True, **arguments) -> dict:
+        response = self.request(
+            "tools/call", {"name": name, "arguments": arguments}, modern
+        )
+        return response["result"]
+
+
+class EndToEndTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state"
+
+    def assert_modern(self, response, cache=None):
+        self.assertNotIn("error", response)
+        result = response["result"]
+        self.assertEqual(result["resultType"], "complete")
+        self.assertEqual(result["_meta"], SERVER_INFO_META)
+        if cache is None:
+            self.assertNotIn("ttlMs", result)
+        else:
+            self.assertEqual((result["ttlMs"], result["cacheScope"]), cache)
+        return result
+
+    def test_modern_sequence(self):
+        with ServerProcess(self.home) as server:
+            discover = self.assert_modern(
+                server.request("server/discover"), (300000, "public")
+            )
+            self.assertEqual(discover["supportedVersions"], ["2026-07-28"])
+            tools = self.assert_modern(server.request("tools/list"), (300000, "public"))
+            self.assertEqual([tool["name"] for tool in tools["tools"]], TOOL_NAMES)
+            created = self.assert_modern(
+                server.request(
+                    "tools/call",
+                    {"name": "create_ledger", "arguments": {"title": "E2E"}},
+                )
+            )
+            ledger_id = created["structuredContent"]["ledger_id"]
+            self.assertRegex(ledger_id, r"\Aldg_[A-Za-z0-9_-]{22}\Z")
+            added = self.assert_modern(
+                server.request(
+                    "tools/call",
+                    {
+                        "name": "add_item",
+                        "arguments": {
+                            "ledger_id": ledger_id,
+                            "content": "日本語 ✅ 済",
+                        },
+                    },
+                )
+            )
+            self.assertFalse(added["isError"])
+            read = self.assert_modern(
+                server.request(
+                    "resources/read", {"uri": f"mytask://ledger/{ledger_id}"}
+                ),
+                (0, "private"),
+            )
+            ledger = json.loads(read["contents"][0]["text"])
+            self.assertEqual(ledger["title"], "E2E")
+            self.assertEqual(
+                [item["content"] for item in ledger["items"]], ["日本語 ✅ 済"]
+            )
+            self.assertTrue(
+                all(line.isascii() and line.count("\n") == 1 for line in server.lines)
+            )
+        self.assertEqual(server.returncode, 0)
+        self.assertEqual(server.leftover, "")
+        self.assertEqual(server.stderr, "mytask: serving modern protocol 2026-07-28\n")
+
+    def test_legacy_sequence(self):
+        with ServerProcess(self.home) as server:
+            init = server.request(
+                "initialize",
+                {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "1"},
+                },
+                modern=False,
+            )["result"]
+            self.assertEqual(init["protocolVersion"], "2025-06-18")
+            server.notify("notifications/initialized")
+            tools = server.request("tools/list", modern=False)["result"]
+            self.assertEqual([tool["name"] for tool in tools["tools"]], TOOL_NAMES)
+            self.assertTrue(
+                {"resultType", "ttlMs", "cacheScope", "_meta"}.isdisjoint(tools)
+            )
+            created = server.tool("create_ledger", modern=False, title="Legacy")
+            self.assertFalse(created["isError"])
+            self.assertTrue({"resultType", "_meta"}.isdisjoint(created))
+            ledger_id = created["structuredContent"]["ledger_id"]
+            fetched = server.tool("get_ledger", modern=False, ledger_id=ledger_id)
+            self.assertEqual(fetched["structuredContent"]["title"], "Legacy")
+            missing = server.request(
+                "resources/read",
+                {"uri": f"mytask://ledger/ldg_{'B' * 22}"},
+                modern=False,
+            )
+            self.assertEqual(missing["error"]["code"], -32002)
+        self.assertEqual(server.leftover, "")
+        self.assertEqual(server.stderr, "mytask: serving legacy protocol 2025-06-18\n")
+
+    def test_unsupported_modern_version_returns_supported_versions(self):
+        with ServerProcess(self.home) as server:
+            server.last_id += 1
+            message = {
+                "jsonrpc": "2.0",
+                "id": server.last_id,
+                "method": "tools/list",
+                "params": {
+                    "_meta": {
+                        **TEST_META,
+                        "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+                    }
+                },
+            }
+            server.write(json.dumps(message))
+            error = json.loads(server.stdout.readline())["error"]
+            self.assertEqual(error["code"], -32022)
+            self.assertEqual(
+                error["data"], {"supported": ["2026-07-28"], "requested": "2025-11-25"}
+            )
+        self.assertEqual(server.returncode, 0)
+
+    def test_request_without_meta_or_initialize_is_rejected_and_server_survives(self):
+        with ServerProcess(self.home) as server:
+            error = server.request("tools/list", modern=False)["error"]
+            self.assertEqual(error["code"], -32602)
+            self.assertEqual(server.request("ping", modern=False)["result"], {})
+            server.write("not json")
+            server.write("[]")
+            self.assertEqual(server.request("ping")["result"]["resultType"], "complete")
+
+    def test_separate_processes_share_ledgers_through_storage(self):
+        with ServerProcess(self.home) as first, ServerProcess(self.home) as second:
+            ledger_id = first.tool("create_ledger", title="Shared")[
+                "structuredContent"
+            ]["ledger_id"]
+            first.tool("add_item", ledger_id=ledger_id, content="from first")
+            seen = second.tool("get_ledger", ledger_id=ledger_id)["structuredContent"]
+            self.assertEqual(
+                [item["content"] for item in seen["items"]], ["from first"]
+            )
+            second.tool("add_item", ledger_id=ledger_id, content="from second")
+            listed = first.tool("list_ledgers")["structuredContent"]["ledgers"]
+            self.assertEqual([row["ledger_id"] for row in listed], [ledger_id])
+            self.assertEqual(listed[0]["open_count"], 2)
+        with ServerProcess(self.home) as third:
+            seen = third.tool("get_ledger", ledger_id=ledger_id)["structuredContent"]
+            self.assertEqual([item["id"] for item in seen["items"]], ["1", "2"])
+
+    def test_expiry_over_the_wire_uses_the_environment_ttl(self):
+        with ServerProcess(self.home) as server:
+            ledger_id = server.tool("create_ledger", title="Old")["structuredContent"][
+                "ledger_id"
+            ]
+        path = self.home / "ledgers" / f"{ledger_id}.json"
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+        ledger["updated_at"] = "2020-01-01T00:00:00+00:00"
+        path.write_text(json.dumps(ledger), encoding="utf-8")
+        with ServerProcess(self.home) as server:
+            result = server.tool("get_ledger", ledger_id=ledger_id)
+            self.assertTrue(result["isError"])
+            self.assertEqual(
+                result["content"][0]["text"], expired_message(ledger_id, 90)
+            )
 
 
 def _main(argv: list[str] | None = None) -> int:
-    global CLIENT
     args = sys.argv[1:] if argv is None else argv
     if args == ["--selftest"]:
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(MyTasksTest)
-        result = unittest.TextTestRunner().run(suite)
-        return 0 if result.wasSuccessful() else 1
-    if args == ["--client", "codex"]:
-        CLIENT = "codex"
-    elif args:
-        print("Usage: mytask [--client codex | --selftest]", file=sys.stderr)
+        suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        return 0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1
+    if args:
+        print("Usage: mytask [--selftest]", file=sys.stderr)
         return 2
     serve(sys.stdin, sys.stdout)
     return 0
