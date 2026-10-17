@@ -454,7 +454,7 @@ def _task_records(payload):
 
 
 def _task_name(task):
-    for key in ("subject", "content", "activeForm", "name", "id"):
+    for key in ("content", "id"):
         value = task.get(key)
         if isinstance(value, str) and value:
             return value

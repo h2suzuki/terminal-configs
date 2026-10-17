@@ -771,7 +771,6 @@ class TreeTest(unittest.TestCase):
             {},
             {"content": " "},
             {"content": 3},
-            {"subject": "旧形式", "activeForm": "旧", "name": "旧"},
         ):
             self.assertEqual(task_body(task), "(本文なし)")
 

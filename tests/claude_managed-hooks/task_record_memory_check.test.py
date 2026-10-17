@@ -147,7 +147,7 @@ class TaskRecordMemoryCheckTest(unittest.TestCase):
 
     def test_t4_other_tool_is_silent(self) -> None:
         self.sandbox_lesson()
-        for tool in ("mcp__mytask__update_item", "mcp__mytask__TaskCreate"):
+        for tool in ("mcp__mytask__update_item", "mcp__mytask__create_ledger"):
             with self.subTest(tool=tool):
                 self.assertSilent(self.run_record(BLAME, tool=tool))
 

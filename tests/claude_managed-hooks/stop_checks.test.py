@@ -266,7 +266,7 @@ test 方針: 3 種の検出語 × 根拠 tool 有無 = 6 case。全 case で exi
 4. 直近 user prompt が 20 字以下の短文決裁で、open な decision 型 task がある (記録漏れ)。
 5. 最終行が疑問文で、過去参照語 (「さっきの」「先ほど / さきほど」「前ターン」「上記」「前回」「上で述べた」「既述」— eca667e の
    roster) を含む (質問が自己完結していない)。結論行の「上記」は見ない。
-**decision 型 task** の判定は逐語で固定する — task 名 (native store の `subject`、mytask store の `content` / `activeForm`)
+**decision 型 task** の判定は逐語で固定する — task 名 (mytask の項目の `content`)
 が「決裁」「裁定」「判断待ち」「承認待ち」「要確認」のいずれかを含むこと。他の語を含む task は decision 型ではない。
 出力: 成立した規則の文を 1 行に空白連結して warn。
 test 方針: 5 規則の陽性各 1 + 規則 2 の数量 3 例 + 絵文字始まりの正常終端で 0 件 +
