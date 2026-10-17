@@ -24,6 +24,10 @@ TYPESAFE_API_KEY = "exclude"
 [plugins."agent-coord@terminal-configs".mcp_servers.agent_coord]
 default_tools_approval_mode = "approve"
 
+# Under development in Codex 0.163.0 (off by default); stdio servers still opt in one by one.
+[features]
+mcp_2026_07_28 = true
+
 # The Jev MCP process reads credentials outside tool-shell sandboxes.
 [mcp_servers.jev]
 command = "/usr/local/bin/jev"
@@ -31,9 +35,11 @@ args = ["serve"]
 default_tools_approval_mode = "approve"
 tool_timeout_sec = 60
 
+# Codex speaks MCP 2026-07-28 only to stdio servers that set this env.
 [mcp_servers.mytask]
 command = "/usr/local/bin/mytask"
 default_tools_approval_mode = "approve"
+env = { CODEX_MCP_PROTOCOL_VERSION = "2026-07-28" }
 
 [mcp_servers.codegraph]
 command = "codegraph"

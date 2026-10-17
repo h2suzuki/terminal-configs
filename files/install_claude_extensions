@@ -270,8 +270,7 @@ run claude mcp add toolbox --scope user -- toolbox_bigquery_mcp
 # mytask MCP (work-ledger service)
 claude mcp remove mytask --scope user
 run claude mcp add mytask --scope user -- /usr/local/bin/mytask
-codex mcp remove mytask
-run codex mcp add mytask -- /usr/local/bin/mytask
+codex mcp remove mytask    # Codex takes mytask from the system config; a user entry would override it
 
 # agent-coord plugin (host-wide session ledger; the CLI ships with the base setup)
 run claude plugin marketplace add /usr/local/share/agent_plugins
