@@ -147,6 +147,9 @@ fi
 
 run install_claude_extensions
 run install_typesafe_extensions     # Must install after the coding agents and their extensions.
+# Codex takes every MCP server from the system config; codex mcp add/remove would copy them all
+# into the user config, where copies override it. Drop copies after every other codex command.
+run codex_prune_user_mcp
 
 
 # Stop terminal bell

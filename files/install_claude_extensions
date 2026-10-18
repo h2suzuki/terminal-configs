@@ -260,10 +260,6 @@ run claude mcp add toolbox --scope user -- toolbox_bigquery_mcp
 claude mcp remove mytask --scope user
 run claude mcp add mytask --scope user -- /usr/local/bin/mytask
 
-# Codex takes every MCP server from the system config. codex mcp add/remove would copy them all
-# into the user config, where the copies override it; drop the copies earlier setups left.
-run codex_prune_user_mcp
-
 # agent-coord plugin (host-wide session ledger; the CLI ships with the base setup)
 agent_coord stop    # A running daemon keeps the old binary; the next call starts the new one, ledger kept
 run claude plugin marketplace add /usr/local/share/agent_plugins

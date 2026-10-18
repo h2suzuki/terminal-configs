@@ -48,9 +48,10 @@ class SystemConfigTest(unittest.TestCase):
                 )
 
     def test_setup_prunes_the_user_copies_and_deploys_both_tools(self):
-        self.assertIn(
-            "run codex_prune_user_mcp\n",
-            (ROOT / "files/install_claude_extensions").read_text(),
+        setup = (ROOT / "files/setup_user_environment").read_text()
+        self.assertLess(
+            setup.index("run install_typesafe_extensions"),
+            setup.index("run codex_prune_user_mcp\n"),
         )
         for base in ("debian12.sh", "ubuntu2404-wsl.sh"):
             text = (ROOT / base).read_text()
@@ -111,7 +112,7 @@ class PrunerTest(unittest.TestCase):
 
 class LauncherTest(unittest.TestCase):
     """分類: 結合インタフェース
-    根拠: ユーザーが了承した提案 2026-10-18 了承「これが機能するなら、やってもよい。」/ 提案「chrome-devtools も system 設定に移します（root だけが要る --no-sandbox は、root のユーザー設定に残します）。」
+    根拠: ユーザーが了承した提案 2026-10-18 了承「これが機能するなら、やってもよい。」/ 提案「chrome-devtools も system 設定に移します」
     根拠: 外部の契約 Chromium の起動時の拒否 「Running as root without --no-sandbox is not supported. See https://crbug.com/638180.」
     """
 
