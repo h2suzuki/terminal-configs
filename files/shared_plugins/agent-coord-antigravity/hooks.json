@@ -1,5 +1,12 @@
 {
   "agent-coord": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "agent_coord hook --client antigravity SessionStart",
+        "timeout": 10
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",

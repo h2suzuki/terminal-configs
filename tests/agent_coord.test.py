@@ -3214,13 +3214,45 @@ class HookTest(Fixture):
             [e["body"]["text"] for e in result["events"]], ["for the grandchild"]
         )
 
+    def test_f8_1_antigravity_session_start_joins_before_any_model_call(self):
+        """F8-1: SessionStart registers the conversation and hands it its member; the first
+        invocation then only repeats the member."""
+        manifest = json.loads(
+            (
+                REPO_ROOT / "files/shared_plugins/agent-coord-antigravity/hooks.json"
+            ).read_text()
+        )["agent-coord"]
+        self.assertEqual(
+            manifest["SessionStart"],
+            [
+                {
+                    "type": "command",
+                    "command": "agent_coord hook --client antigravity SessionStart",
+                    "timeout": 10,
+                }
+            ],
+        )
+        payload = {"conversationId": "c2", "workspacePaths": [str(self.wt)]}
+        start = self.hook("antigravity", "SessionStart", payload)
+        text = start["injectSteps"][0]["ephemeralMessage"]
+        self.assertIn("joined as agy-c2", text)
+        me = self.daemon.client()
+        self.addCleanup(me.close)
+        token = me.call("attach", sid="agy-c2", native_id="c2")["session"]["token"]
+        member = f"[agent-coord] member: {token} (pass it as `member` in agent_coord MCP calls)."
+        self.assertIn(member, text)
+        first = self.hook(
+            "antigravity", "PreInvocation", {**payload, "invocationNum": 0}
+        )
+        self.assertEqual(first["injectSteps"][0]["ephemeralMessage"], member)
+
     def test_f8_1_antigravity_hooks_speak_its_own_schema(self):
         manifest = json.loads(
             (
                 REPO_ROOT / "files/shared_plugins/agent-coord-antigravity/hooks.json"
             ).read_text()
         )["agent-coord"]
-        self.assertEqual(set(manifest), {"PreInvocation", "Stop"})
+        self.assertEqual(set(manifest), {"SessionStart", "PreInvocation", "Stop"})
         self.assertEqual(manifest["PreInvocation"][0]["type"], "command")
         self.assertEqual(manifest["Stop"][0]["type"], "command")
         payload = {"conversationId": "c1", "workspacePaths": [str(self.wt)]}

@@ -44,7 +44,7 @@ This inspection is not proof of a successful wake in every target session.
 |---|---|---|
 | Codex | `codex queue --thread <native-id> --message <reminder>` | External CLI queue; the daemon reserves one slot per unread range. An active turn uses hooks instead. |
 | Claude Code | The inbox socket its hooks report (`CLAUDE_CODE_MESSAGING_SOCKET`), no auth line | Not MCP Channels. The recipient's inbound controls still apply.[5] |
-| Antigravity | `PreInvocation` injects unread context; `Stop` can continue once | Pull only: no working external idle-wake route has been established here. |
+| Antigravity | `SessionStart` joins; `PreInvocation` injects unread context; `Stop` can continue once | Pull only: no working external idle-wake route has been established here. |
 
 The route depends on the **recipient**, not the sender. A Codex MCP `send`
 addressed to Claude Code reaches the agent-coord daemon, which uses Claude's
@@ -233,6 +233,7 @@ blocking decision.
 
 | Event | Host contract | agent-coord behavior |
 |---|---|---|
+| `SessionStart` | Runs once when a conversation session starts, before the first model invocation; `injectSteps` uses the `PreInvocation` schema.[3] | Join the session and inject the joined line with the member line. Never block. |
 | `PreInvocation` | `injectSteps` can add an ephemeral ("transient") message before a model call.[3] | Join or attach the session and inject the member line on every invocation, plus a reminder for new unread. Never block. |
 | `Stop` | `decision: "continue"` re-enters the execution loop; other values allow the stop.[3] | Apply the one-continuation rule; otherwise return `{"decision":"stop"}`. |
 

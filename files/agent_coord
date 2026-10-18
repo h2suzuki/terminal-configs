@@ -481,7 +481,10 @@ class AntigravityAdapter(ClientAdapter):
         return {"decision": "continue", "reason": reason}
 
     def hook_role(self, event: str) -> str:
-        return "start-or-nudge" if event == "PreInvocation" else "nudge"
+        # PreInvocation still joins a conversation whose SessionStart ran before this plugin.
+        return {"SessionStart": "start", "PreInvocation": "start-or-nudge"}.get(
+            event, "nudge"
+        )
 
 
 ADAPTERS: dict[str, ClientAdapter] = {
