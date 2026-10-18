@@ -40,6 +40,7 @@ from typing import Any, TextIO, cast
 
 VERSION = "0.3.2"
 DB_SCHEMA_VERSION = 7
+# 2026-10-18: Codex 0.163.0 (with the env opt-in) and agy 1.4.2 both called tools over it.
 MCP_PROTOCOL_VERSION = "2026-07-28"
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
@@ -367,7 +368,8 @@ class ClaudeCodeAdapter(ClientAdapter):
         try:
             sock.settimeout(5)
             sock.connect(path)
-            # The line format is not documented; this shape was verified against a live session.
+            # The line format is not documented; on 2026-10-18 (Claude Code 2.1.301) this shape
+            # reached a live session as a peer message, whether it was idle or mid-turn.
             message = {"type": "user", "message": {"role": "user", "content": text}}
             sock.sendall(json_line(message).encode())
             return True
@@ -383,6 +385,7 @@ class ClaudeCodeAdapter(ClientAdapter):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.settimeout(1)
+            # 2026-10-18: a connection that sends no line delivered nothing to a live session.
             sock.connect(path)
             return False
         except (FileNotFoundError, ConnectionRefusedError):
@@ -394,6 +397,8 @@ class ClaudeCodeAdapter(ClientAdapter):
 
 
 class CodexAdapter(ClientAdapter):
+    # 2026-10-19 (Codex 0.163.0): SessionStart runs at the first prompt, not at launch, and a
+    # queued wake started a turn in an idle TUI thread, which then caught up and acked.
     name = "codex"
     notify = "push"
     last_wake_error: str | None = None
@@ -462,6 +467,8 @@ class CodexAdapter(ClientAdapter):
 class AntigravityAdapter(ClientAdapter):
     """Antigravity hooks inject unread context and continue an ending loop once."""
 
+    # 2026-10-19 (agy 1.4.2): SessionStart runs at the first prompt, not at launch, and nothing
+    # wakes an idle conversation (google-antigravity/antigravity-cli#1022, open), so it is pull only.
     name = "antigravity"
 
     def hook_native(self, payload: Json) -> str | None:
