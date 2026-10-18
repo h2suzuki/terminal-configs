@@ -50,6 +50,8 @@ Claim map (ID -> requirement):
          initialize is refused with the supported version
   MCP-4  start hooks inject each session's own member; resume and compaction repeat it, and
          Antigravity repeats it on every invocation
+  MCP-5  the adapter holds no daemon connection between calls: a restarted daemon serves the next
+         call, and an unreachable one fails only the tool call
 """
 
 from __future__ import annotations
@@ -3191,7 +3193,7 @@ class McpTest(Fixture):
         self.addCleanup(self.daemon.stop)
         self.client = self.daemon.client()
         self.addCleanup(self.client.close)
-        self.adapter = coord.McpAdapter(self.client)
+        self.adapter = coord.McpAdapter(self.daemon.client)
 
     def member(self, sid: str, **extra: Any) -> str:
         """Join as a start hook would and return the member token it injects."""
@@ -3311,6 +3313,35 @@ class McpTest(Fixture):
             self.adapter.dispatch({"jsonrpc": "2.0", "method": "notifications/initialized"})
         )
 
+    def test_mcp_5_a_restarted_daemon_serves_the_next_call(self):
+        """MCP-5: the adapter keeps no daemon connection, so a daemon restart strands no session."""
+        a = self.member("cc-a")
+        self.assertIn("cc-a", self.text("whoami", member=a))
+        self.daemon.stop()
+        self.daemon.start()
+        self.assertIn("cc-a", self.text("whoami", member=a))
+
+    def test_mcp_5_an_unreachable_daemon_fails_only_the_tool_call(self):
+        """MCP-5: without a daemon the server still answers discovery and says why a call failed."""
+        self.daemon.stop()
+        lines = [
+            {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": META}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"_meta": META, "name": "whoami", "arguments": {"member": "m"}},
+            },
+        ]
+        out = io.StringIO()
+        with patch.dict(os.environ, {"AGENT_COORD_NO_AUTOSTART": "1"}):
+            code = coord.run_mcp(io.StringIO("".join(json.dumps(m) + "\n" for m in lines)), out)
+        self.assertEqual(code, 0)
+        discover, call = (json.loads(line) for line in out.getvalue().splitlines())
+        self.assertEqual(discover["result"]["supportedVersions"], ["2026-07-28"])
+        self.assertTrue(call["result"]["isError"])
+        self.assertIn("start it with: agent_coord serve --daemon", call["result"]["content"][0]["text"])
+
     def test_mcp_tool_schemas_ask_for_the_member_and_no_other_identity(self):
         for spec in self.rpc("tools/list")["result"]["tools"]:
             with self.subTest(tool=spec["name"]):
@@ -3407,9 +3438,7 @@ class WaitTest(Fixture):
         )
 
     def test_mcp_lists_and_runs_the_wait_tool(self):
-        client = self.daemon.client()
-        self.addCleanup(client.close)
-        adapter = coord.McpAdapter(client)
+        adapter = coord.McpAdapter(self.daemon.client)
         member = self.peer("w4").call("whoami", sid="w4")["session"]["token"]
         listed = adapter.dispatch(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": META}}

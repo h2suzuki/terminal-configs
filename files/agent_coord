@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import contextlib
 import copy
 import fcntl
 import hmac
@@ -2754,23 +2755,23 @@ def check_meta(meta: object) -> None:
 class McpAdapter:
     """Stateless stdio MCP server: each tool call names its session by the member token it carries."""
 
-    def __init__(self, client: Client):
-        self.client = client
+    def __init__(self, connect: Callable[[], Client] = Client):
+        self.connect = connect
 
     def call_tool(self, spec: Json, arguments: Json) -> Json:
         arguments = {k: v for k, v in arguments.items() if k not in RESERVED_ARGS}
         check_arguments(spec["inputSchema"], arguments)
-        sid = self.client.call("attach", token=arguments.pop("member"))["session"][
-            "sid"
-        ]
-        if spec["name"] == "wait":
-            return wait_for_events(
-                self.client,
-                sid,
-                arguments.get("timeout", WAIT_DEFAULT),
-                arguments.get("after"),
-            )
-        return self.client.call(spec["name"], sid=sid, **arguments)
+        # A connection per call, so a restarted daemon serves the next call.
+        with contextlib.closing(self.connect()) as client:
+            sid = client.call("attach", token=arguments.pop("member"))["session"]["sid"]
+            if spec["name"] == "wait":
+                return wait_for_events(
+                    client,
+                    sid,
+                    arguments.get("timeout", WAIT_DEFAULT),
+                    arguments.get("after"),
+                )
+            return client.call(spec["name"], sid=sid, **arguments)
 
     def tools_call(self, params: Json) -> Json:
         name, arguments = params.get("name"), params.get("arguments")
@@ -2823,12 +2824,7 @@ def tool_result(text: str, is_error: bool) -> Json:
 
 
 def run_mcp(stdin: TextIO, stdout: TextIO) -> int:
-    try:
-        client = Client()
-    except CoordError as error:
-        print(f"agent_coord mcp: {error}", file=sys.stderr)
-        return 1
-    adapter = McpAdapter(client)
+    adapter = McpAdapter()
     for line in stdin:
         try:
             message = json.loads(line)
@@ -2840,7 +2836,6 @@ def run_mcp(stdin: TextIO, stdout: TextIO) -> int:
         if response is not None:
             stdout.write(json_line(response))
             stdout.flush()
-    client.close()
     return 0
 
 
