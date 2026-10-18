@@ -270,7 +270,9 @@ run claude mcp add toolbox --scope user -- toolbox_bigquery_mcp
 # mytask MCP (work-ledger service)
 claude mcp remove mytask --scope user
 run claude mcp add mytask --scope user -- /usr/local/bin/mytask
-codex mcp remove mytask    # Codex takes mytask from the system config; a user entry would override it
+# Codex takes mytask from the system config. codex mcp add/remove copy every system server into
+# the user config, so drop that copy; a later copy then carries the current system entry.
+codex mcp remove mytask
 
 # agent-coord plugin (host-wide session ledger; the CLI ships with the base setup)
 agent_coord stop    # A running daemon keeps the old binary; the next call starts the new one, ledger kept
