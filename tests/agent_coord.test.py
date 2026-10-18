@@ -136,7 +136,11 @@ class InboxServer:
                     self.lines.append(json.loads(line))
 
     def close(self) -> None:
+        # A thread still blocked in accept() would take the next test's socket once the fd is reused.
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
         self.sock.close()
+        self.thread.join(5)
 
 
 def wait_for(predicate: Any, timeout: float = 3.0) -> bool:
