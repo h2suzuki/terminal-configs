@@ -67,8 +67,9 @@ that behavior changed; acceptance does not authorize asking for manual message r
   `all` reaches every session on the host regardless of project; `session:<sid>`
   / a session name / `self` target one session. Prefer the narrowest scope
   that reaches who needs to know.
-- **Names resolve among present sessions only** (connected, or seen within
-  the last hour); finished and stale sessions are not candidates. The default
+- **Names resolve among present sessions only** (connected, seen within the
+  last hour, or a Claude Code session whose inbox socket is still live);
+  finished and stale sessions are not candidates. The default
   name is `<client>@<dir>`, so two live sessions of the same client in the same
   checkout still collide: then address by sid (from `sessions`) or have one
   `update --name <unique>`.

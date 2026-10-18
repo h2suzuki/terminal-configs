@@ -66,9 +66,16 @@ issue URLs. It is not an open automatic-registration fix.
 Claude Code exports the session's inbox socket to hooks as
 `CLAUDE_CODE_MESSAGING_SOCKET`, before any hook runs.[5] Each agent-coord hook
 passes that path when it attaches by native ID, and the coordinator stores it on
-the session; a member-token attach cannot change it. `wake()` writes one
-newline-delimited `type: user` message to the stored socket. No session registry
-is read.
+the session; a member-token attach cannot change it. A subagent's hooks see its
+parent's socket, so the coordinator stores it on the root session only.
+`wake()` writes one newline-delimited `type: user` message to the stored socket.
+No session registry is read.
+
+A stored inbox keeps a root session present however long it stays silent:
+Claude Code itself lists a local session only while it binds an inbox socket.[9]
+A wake that finds no socket file, or no listener behind it, drops the inbox; the
+session then ages out on the one-hour silence TTL, as subagents and Codex and
+Antigravity sessions always do.
 
 The official documentation defines only the optional auth line, whose token
 `CLAUDE_CODE_MESSAGING_TOKEN` proves a message came from the session's own child
@@ -266,3 +273,6 @@ blocking decision.
    Documents conversation resumption and driver-owned stream-JSON input.
 8. Google, *Sidecars — agentapi*, <https://antigravity.google/docs/sidecars#agentapi>.
    The page targets Antigravity 2.0; CLI applicability must be tested separately.
+9. Anthropic, *See which sessions Claude can reach*,
+   <https://code.claude.com/docs/en/cross-session-messaging#see-which-sessions-claude-can-reach>.
+   “A session appears only when it binds an inbox socket.”
