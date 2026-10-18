@@ -32,14 +32,17 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-VERSION = "0.2.14"
+VERSION = "0.3.0"
 DB_SCHEMA_VERSION = 7
-MCP_PROTOCOL_VERSION = "2025-11-25"
+MCP_PROTOCOL_VERSION = "2026-07-28"
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 EVENT_TTL = 24 * 3600  # undelivered talk outlives any real session by then
 JOIN_BACKFILL = 3600  # a newcomer sees the last hour on its scopes
 PRESENCE_TTL = 3600  # unconnected and silent this long: absent for names / broadcasts
@@ -470,11 +473,9 @@ def adapter_for(client: str | None) -> ClientAdapter:
     return ADAPTERS.get(client or "", GENERIC)
 
 
-def identity_from_env(explicit_client: str | None = None) -> Identity:
+def identity_from_env() -> Identity:
+    """The CLI's session: a Bash command's env names the live session (an MCP process's does not)."""
     env = dict(os.environ)
-    if explicit_client:
-        found = adapter_for(explicit_client).identity_from_env(env)
-        return found or Identity(explicit_client, None, os.getcwd())
     if env.get("AGENT_COORD_CLIENT"):
         return Identity(
             env["AGENT_COORD_CLIENT"], env.get("AGENT_COORD_SID"), os.getcwd()
@@ -1310,7 +1311,7 @@ class Ledger:
         session["last_seen"] = self.now()
         self.touch("sessions", session)
         self.bind(conn, sid)
-        return {"session": self.public(session)}
+        return {"session": {**self.public(session), "token": session["token"]}}
 
     def reparent(self, conn: str, p: Json) -> Json:
         """Move a subagent under the spawner its client only names after the join.
@@ -2580,6 +2581,21 @@ def wait_for_events(
 # ---------------------------------------------------------------- MCP adapter
 
 
+MEMBER: Json = {
+    "type": "string",
+    "description": "Your member handle from this session's [agent-coord] context line;"
+    " never another session's.",
+}
+MCP_INSTRUCTIONS = (
+    "agent_coord coordinates the agent sessions on this host: messages, catchup, resource"
+    " grants and requests. Every tool takes `member`, the handle in this session's"
+    " [agent-coord] context line. Pass your own on every call and never another session's;"
+    " a subagent has its own."
+)
+MCP_SERVER_INFO = {"name": "agent-coord", "version": VERSION}
+MCP_LIST_HINTS = {"ttlMs": 300000, "cacheScope": "public"}
+
+
 def tool(
     name: str,
     description: str,
@@ -2588,18 +2604,10 @@ def tool(
 ) -> Json:
     schema: Json = {
         "type": "object",
-        "properties": {
-            **properties,
-            "as": {
-                "type": "string",
-                "description": "act as this child session id for this call only"
-                " (needs its parent's native id, which this server has).",
-            },
-        },
+        "properties": {"member": MEMBER, **properties},
+        "required": ["member", *(required_keys or [])],
         "additionalProperties": False,
     }
-    if required_keys:
-        schema["required"] = required_keys
     return {"name": name, "description": description, "inputSchema": schema}
 
 
@@ -2701,7 +2709,6 @@ MCP_TOOLS: list[Json] = [
     tool("leave", "Leave the ledger; held grants become unconfirmed, not free.", {}),
 ]
 RESERVED_ARGS = frozenset({"sid", "native_id", "token", "user_action"})
-AGY_CONVERSATION_META = "antigravity.google/conversation_id"
 JSON_TYPES = {"string": str, "integer": int, "boolean": bool}
 
 
@@ -2724,139 +2731,104 @@ def check_arguments(schema: Json, arguments: Json) -> None:
             raise CoordError(f"argument {key!r} must be one of {spec['enum']}", -32602)
 
 
+def check_meta(meta: object) -> None:
+    """MCP 2026-07-28: every request carries its protocol version and client capabilities."""
+    meta = meta if isinstance(meta, dict) else {}
+    if META_VERSION not in meta:
+        # Naming the version lets an initialize-era client tell its user why it failed.
+        raise CoordError(
+            f"Invalid params: missing required _meta '{META_VERSION}';"
+            f" this server supports only MCP {MCP_PROTOCOL_VERSION}",
+            -32602,
+            {"supported": [MCP_PROTOCOL_VERSION]},
+        )
+    if meta[META_VERSION] != MCP_PROTOCOL_VERSION:
+        data = {"supported": [MCP_PROTOCOL_VERSION], "requested": meta[META_VERSION]}
+        raise CoordError("Unsupported protocol version", -32022, data)
+    if not isinstance(meta.get(META_CAPABILITIES), dict):
+        raise CoordError(
+            f"Invalid params: _meta must include '{META_CAPABILITIES}'", -32602
+        )
+
+
 class McpAdapter:
-    """stdio MCP server: one session identity, every tool call forwarded to the daemon."""
+    """Stateless stdio MCP server: each tool call names its session by the member token it carries."""
 
-    def __init__(self, client: Client, identity: Identity):
+    def __init__(self, client: Client):
         self.client = client
-        self.identity = identity
-        self.sid: str | None = None
-        self.acting_as: str | None = None
 
-    def ensure_joined(self) -> str:
-        if self.sid is None:
-            joined = ensure_session(
-                self.client, self.identity, model=os.environ.get("CLAUDE_MODEL")
-            )
-            self.sid = joined["session"]["sid"]
-            self.acting_as = self.sid
-        return self.sid
-
-    def bind_thread(self, meta: Json) -> None:
-        """Codex omits the thread id from the MCP env but carries it per call in _meta.threadId
-        (openai/codex#18093); adopt it so we act as the session the hook joined, not an anon one."""
-        thread = meta.get("threadId") if isinstance(meta, dict) else None
-        if thread and not self.identity.native_id:
-            self.identity = replace(self.identity, native_id=str(thread))
-            self.sid = None
-
-    def call_tool(self, name: str, arguments: Json) -> Json:
-        if self.identity.client == "antigravity" and self.sid is None:
-            raise CoordError("Antigravity call has no bound conversation", -32602)
-        spec = next((t for t in MCP_TOOLS if t["name"] == name), None)
-        if spec is None:
-            raise CoordError(f"unknown tool {name}", -32601)
+    def call_tool(self, spec: Json, arguments: Json) -> Json:
         arguments = {k: v for k, v in arguments.items() if k not in RESERVED_ARGS}
-        as_sid = arguments.pop("as", None)
         check_arguments(spec["inputSchema"], arguments)
-        sid = self.ensure_joined()
-        # Shared by the parent and its children: re-attach whenever the target
-        # differs from what a prior call (its own or another's) left this bound as.
-        target = str(as_sid) if as_sid else sid
-        if target != self.acting_as:
-            self.client.call("attach", sid=target, native_id=self.identity.native_id)
-            self.acting_as = target
-        if name == "wait":
+        sid = self.client.call("attach", token=arguments.pop("member"))["session"][
+            "sid"
+        ]
+        if spec["name"] == "wait":
             return wait_for_events(
                 self.client,
-                target,
+                sid,
                 arguments.get("timeout", WAIT_DEFAULT),
                 arguments.get("after"),
             )
-        result = self.client.call(name, sid=target, **arguments)
-        if name == "leave":
-            if target == sid:
-                self.sid = None
-            self.acting_as = None
-        return result
+        return self.client.call(spec["name"], sid=sid, **arguments)
 
-    def bind_antigravity(self, meta: Json) -> None:
-        # CLI 1.2.8 sends the native conversation ID in each tools/call's _meta.
-        self.sid = None
-        native = meta.get(AGY_CONVERSATION_META) if isinstance(meta, dict) else None
-        if not isinstance(native, str) or not native.strip():
-            raise CoordError(
-                "Antigravity MCP conversation metadata missing; cannot select an inbox",
-                -32602,
+    def tools_call(self, params: Json) -> Json:
+        name, arguments = params.get("name"), params.get("arguments")
+        spec = next((t for t in MCP_TOOLS if t["name"] == name), None)
+        if spec is None:
+            raise CoordError(f"Unknown tool: {name}", -32602)
+        if not isinstance(arguments, dict):
+            return tool_result("tool arguments must be an object", True)
+        try:
+            return tool_result(
+                render_tool(spec["name"], self.call_tool(spec, arguments)), False
             )
-        sid = session_id_for("antigravity", native)
-        attached = self.client.call("attach", sid=sid, native_id=native)
-        self.identity = Identity("antigravity", native, attached["session"]["cwd"])
-        self.sid = sid
-        self.acting_as = sid
+        except CoordError as error:
+            return tool_result(f"error {error.code}: {error}", True)
+        except Exception as error:  # the adapter must outlive any single bad call
+            return tool_result(f"error: {error!r}", True)
 
     def dispatch(self, message: Json) -> Json | None:
-        if "id" not in message:
+        if "id" not in message or "method" not in message:
             return None
-        req_id, method = message.get("id"), message.get("method")
-        params = message.get("params") or {}
-        if method == "initialize":
-            requested = params.get("protocolVersion")
-            protocol = requested if isinstance(requested, str) else MCP_PROTOCOL_VERSION
-            return rpc_result(
-                req_id,
-                {
-                    "protocolVersion": protocol,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "agent-coord", "version": VERSION},
-                },
-            )
-        if method == "tools/list":
-            return rpc_result(req_id, {"tools": MCP_TOOLS})
-        if method == "ping":
-            return rpc_result(req_id, {})
-        if method == "tools/call":
-            self.bind_thread(params.get("_meta") or {})
-            name, arguments = params.get("name"), params.get("arguments") or {}
-            if not isinstance(name, str) or not isinstance(arguments, dict):
-                return rpc_result(
-                    req_id,
-                    tool_result(
-                        "tool call needs a name and an object of arguments", True
-                    ),
-                )
-            try:
-                if self.identity.client == "antigravity":
-                    self.bind_antigravity(params.get("_meta") or {})
-                result = self.call_tool(name, dict(arguments))
-            except CoordError as error:
-                return rpc_result(
-                    req_id, tool_result(f"error {error.code}: {error}", True)
-                )
-            except Exception as error:  # the adapter must outlive any single bad call
-                return rpc_result(req_id, tool_result(f"error: {error!r}", True))
-            return rpc_result(req_id, tool_result(render_tool(name, result), False))
-        return rpc_error(req_id, -32601, "Method not found")
+        req_id, method = message["id"], message["method"]
+        params = message.get("params")
+        params = params if isinstance(params, dict) else {}
+        hints: Json = {}
+        try:
+            check_meta(params.get("_meta"))
+            if method == "server/discover":
+                result: Json = {
+                    "supportedVersions": [MCP_PROTOCOL_VERSION],
+                    "capabilities": {"tools": {}},
+                    "instructions": MCP_INSTRUCTIONS,
+                }
+                hints = MCP_LIST_HINTS
+            elif method == "tools/list":
+                result, hints = {"tools": MCP_TOOLS}, MCP_LIST_HINTS
+            elif method == "tools/call":
+                result = self.tools_call(params)
+            else:
+                raise CoordError("Method not found", -32601)
+        except CoordError as error:
+            return rpc_error(req_id, error.code, str(error), error.data)
+        envelope = {"resultType": "complete", **result, **hints}
+        return rpc_result(
+            req_id, {**envelope, "_meta": {META_SERVER_INFO: MCP_SERVER_INFO}}
+        )
 
 
 def tool_result(text: str, is_error: bool) -> Json:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def run_mcp(stdin: TextIO, stdout: TextIO, client_name: str | None = None) -> int:
-    identity = identity_from_env(client_name)
+def run_mcp(stdin: TextIO, stdout: TextIO) -> int:
     try:
         client = Client()
     except CoordError as error:
         print(f"agent_coord mcp: {error}", file=sys.stderr)
         return 1
-    adapter = McpAdapter(client, identity)
-    # Codex has no native id in env; it defers to the first call's _meta.threadId
-    if identity.native_id:
-        try:
-            adapter.ensure_joined()
-        except CoordError as error:
-            print(f"agent_coord mcp: join failed: {error}", file=sys.stderr)
+    adapter = McpAdapter(client)
     for line in stdin:
         try:
             message = json.loads(line)
@@ -2991,7 +2963,9 @@ def hook_dispatch(
         )
     if role == "start-or-nudge":
         try:
-            client.call("attach", sid=sid, native_id=identity.native_id)
+            attached = client.call(
+                "attach", sid=sid, native_id=identity.native_id, inbox=identity.inbox
+            )
         except CoordError as error:
             if error.code != -32001:
                 raise
@@ -3001,12 +2975,10 @@ def hook_dispatch(
                     ensure_session(client, identity, parent_sid=parent_sid), sid
                 ),
             )
-        nudge = client.call("nudge", sid=sid)
-        return (
-            adapter.hook_context(event, nudge["text"])
-            if nudge.get("text")
-            else adapter.hook_silence(event)
-        )
+        # Antigravity injects transient steps, so the member rides every invocation.
+        nudge = client.call("nudge", sid=sid).get("text")
+        member = member_text(attached["session"]["token"])
+        return adapter.hook_context(event, f"{member}\n{nudge}" if nudge else member)
     current = ensure_session(
         client, identity, parent_sid=parent_sid, claim_parent=False
     )
@@ -3063,14 +3035,20 @@ def hook_dispatch(
     )
 
 
+def member_text(token: str) -> str:
+    return (
+        f"[agent-coord] member: {token} (pass it as `member` in agent_coord MCP calls)."
+    )
+
+
 def joined_text(joined: Json, sid: str) -> str:
     session = joined["session"]
     peers = ", ".join(p["name"] for p in joined.get("peers_same_project", [])) or "none"
     parent = f" Parent: {session['parent_sid']}." if session.get("parent_sid") else ""
     child_note = (
-        f" Your agent_coord calls act as parent {session['parent_sid']} unless you pass"
-        f' --as {sid} (CLI) or as="{sid}" (MCP); message your parent or sibling'
-        " subagents with SendMessage, not agent_coord."
+        f" The `agent_coord` CLI acts as parent {session['parent_sid']} unless you pass"
+        f" --as {sid}; message your parent or sibling subagents with SendMessage,"
+        " not agent_coord."
         if session.get("parent_sid") and session["client"] == "claude-code"
         else ""
     )
@@ -3078,7 +3056,7 @@ def joined_text(joined: Json, sid: str) -> str:
         f"[agent-coord] joined as {sid} ({session['name']}). Same-project peers: {peers}."
         f"{parent} Unread: {joined.get('unread', 0)}."
         " Tools: mcp agent_coord (send/catchup/acquire) or `agent_coord` CLI."
-        f"{child_note}"
+        f"{child_note}\n{member_text(session['token'])}"
     )
 
 
@@ -3328,8 +3306,7 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="diagnose the connect / session / notify / sandbox lanes",
     )
-    p = sub("mcp", help="stdio MCP adapter")
-    p.add_argument("--client", choices=sorted(ADAPTERS))
+    sub("mcp", help="stdio MCP adapter (MCP 2026-07-28)")
     p = sub("hook", help="hook entry: agent_coord hook --client <name> <event>")
     p.add_argument("--client", required=True, choices=sorted(ADAPTERS))
     p.add_argument("event")
@@ -3487,7 +3464,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         return daemonize_serve(home) if args.daemon else serve(home)
     if args.command == "mcp":
-        return run_mcp(sys.stdin, sys.stdout, args.client)
+        return run_mcp(sys.stdin, sys.stdout)
     if args.command == "hook":
         return hook_main(args.client, args.event, sys.stdin, sys.stdout)
     identity = identity_from_env()

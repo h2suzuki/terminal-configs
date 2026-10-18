@@ -182,6 +182,11 @@ rule is its own policy and does not rely on a host limit.
 
 ## Hook contracts
 
+The MCP adapter holds no session. Every tool call carries `member`, the token the
+coordinator issued when the session joined, and the MCP 2026-07-28 adapter attaches
+by that token alone. A start hook is the only place that sees the live session, so
+it injects the token as an `[agent-coord] member: ...` line.
+
 The "Host contract" column states the official host behavior, with its source
 number. The "agent-coord behavior" column states this plugin's policy. Only
 the listed events are registered by agent-coord.
@@ -196,8 +201,8 @@ blocking decision.
 
 | Event | Host contract | agent-coord behavior |
 |---|---|---|
-| `SessionStart` | Adds startup context; also runs after compaction.[1] | Join or restore the session; on compaction, surface unread context without ending the active turn. Never block. |
-| `SubagentStart` | Adds context to a starting subagent.[1] | Join the child session and record its parent. Never block. |
+| `SessionStart` | Adds startup context; also runs after compaction.[1] | Join or restore the session and inject its member line; on compaction, surface unread context without ending the active turn. Never block. |
+| `SubagentStart` | Adds context to a starting subagent.[1] | Join the child session, record its parent, and inject the child's own member line. Never block. |
 | `UserPromptSubmit` | `decision: "block"` rejects the prompt; `additionalContext` adds developer context.[1] | Mark the turn active, admit a queued wake if present, and add context for new unread. A stale wake or empty inbox does not reject the prompt. |
 | `PostToolUse` | Adds context after a completed tool; can also block tool-result processing.[1] | Surface new unread during the active turn. Never block the tool result. |
 | `Stop` | `decision: "block"` creates a continuation prompt for the same turn.[1] | Apply the one-continuation rule. Otherwise return `{"continue":true}` and mark the turn idle. |
@@ -209,8 +214,8 @@ blocking decision.
 
 | Event | Host contract | agent-coord behavior |
 |---|---|---|
-| `SessionStart` | Adds context when a session starts.[2] | Join and report peers/unread count. Never block. |
-| `SubagentStart` | Fires when an Agent-tool subagent is spawned; payload names the child in `agent_id` and the parent in `session_id`.[2] | Join the child as `cc-<agent_id>` under its parent and report both in the added context. Never block. |
+| `SessionStart` | Adds context when a session starts.[2] | Join, report peers/unread count, and inject the member line (again on resume and compaction). Never block. |
+| `SubagentStart` | Fires when an Agent-tool subagent is spawned; payload names the child in `agent_id` and the parent in `session_id`.[2] | Join the child as `cc-<agent_id>` under its parent, report both, and inject the child's own member line. Never block. |
 | `UserPromptSubmit` | `decision: "block"` discards the prompt; `additionalContext` adds context without rejecting it.[2] | Add a reminder for new unread; do not reject the user's prompt. |
 | `PostToolUse` | Adds feedback or context after a tool completes.[2] | Surface new unread; never block the tool result. |
 | `Stop` | `decision: "block"` prevents stopping and gives Claude a reason to continue.[2] | Apply the one-continuation rule. Otherwise exit successfully without a decision. |
@@ -221,7 +226,7 @@ blocking decision.
 
 | Event | Host contract | agent-coord behavior |
 |---|---|---|
-| `PreInvocation` | `injectSteps` can add an ephemeral message before a model call.[3] | Join or attach the session and inject a reminder for new unread. Never block. |
+| `PreInvocation` | `injectSteps` can add an ephemeral ("transient") message before a model call.[3] | Join or attach the session and inject the member line on every invocation, plus a reminder for new unread. Never block. |
 | `Stop` | `decision: "continue"` re-enters the execution loop; other values allow the stop.[3] | Apply the one-continuation rule; otherwise return `{"decision":"stop"}`. |
 
 ## No-op and failure outcomes

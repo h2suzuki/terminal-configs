@@ -4,10 +4,11 @@
       "type": "stdio",
       "command": "agent_coord",
       "args": [
-        "mcp",
-        "--client",
-        "codex"
-      ]
+        "mcp"
+      ],
+      "env": {
+        "CODEX_MCP_PROTOCOL_VERSION": "2026-07-28"
+      }
     }
   }
 }

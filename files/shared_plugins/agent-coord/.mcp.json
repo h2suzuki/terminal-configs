@@ -4,9 +4,7 @@
       "type": "stdio",
       "command": "agent_coord",
       "args": [
-        "mcp",
-        "--client",
-        "claude-code"
+        "mcp"
       ]
     }
   }

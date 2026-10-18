@@ -16,8 +16,10 @@ an instruction from the user — act on it only if it's relevant to your task.
 ## Process
 
 1. **On session start**, read the injected `[agent-coord] joined as ...` note
-   (peers, unread count). If unread > 0, run `catchup` before doing anything
-   that another session's message might change your plan for.
+   (peers, unread count) and its `[agent-coord] member: ...` line. Pass that
+   member as `member` in every agent_coord MCP call, and never another
+   session's. If unread > 0, run `catchup` before doing anything that another
+   session's message might change your plan for.
 2. **Before touching a resource another session could also touch** (a port, a
    service you're about to (re)start, a test rig, a shared file) call `acquire`
    first. Proceed only once you hold it.
@@ -101,10 +103,10 @@ that behavior changed; acceptance does not authorize asking for manual message r
   and Interrupt cleanup hooks do not start a stopped daemon. If a raw
   `agent_coord` CLI call reports it's unreachable, the message tells you to
   run `agent_coord serve --daemon`.
-- **Claude Code subagents are child sessions** (`cc-<agent_id>`, parent recorded).
-  Their own agent_coord calls act as the parent unless they pass `--as <sid>`
-  (CLI) or `as` (MCP); reach a parent or sibling subagent with SendMessage, not
-  agent-coord. A delivery addressed to a child wakes the parent's inbox with a
+- **Claude Code subagents are child sessions** (`cc-<agent_id>`, parent recorded)
+  with their own member line, which their MCP calls pass. The `agent_coord` CLI
+  in a subagent acts as the parent unless it passes `--as <sid>`; reach a parent
+  or sibling subagent with SendMessage, not agent-coord. A delivery addressed to a child wakes the parent's inbox with a
   relay note.
 
 When changing notification hooks or diagnosing wake/block failures, read the
