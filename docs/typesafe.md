@@ -56,6 +56,7 @@ API のエラー本文やキーは表示しません。[公式のエラー仕様
 ## エージェントからの利用
 
 Claude Code と Codex の MCP 登録名は `jev`、主な公開ツールは `evaluate` です。
+Codex は system の設定 (`/etc/codex/config.toml`) の登録だけを使い、MCP 2026-07-28 でつなぎます。
 「TypeSafe スキルで質問を設計し、Jev MCP の evaluate で呼び出す」と指示できます。
 ツールには次のような引数を渡します。
 

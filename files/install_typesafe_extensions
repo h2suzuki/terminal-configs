@@ -68,8 +68,7 @@ run codex plugin add typesafe@typesafe-ai
 claude mcp remove jev --scope user
 run claude mcp add jev --scope user -- /usr/local/bin/jev serve
 
-codex mcp remove jev
-run codex mcp add jev -- /usr/local/bin/jev serve
+codex mcp remove jev    # Codex takes jev from the system config; a user entry would override it
 
 
 # Copy directly into Antigravity's directory: the default shared symlink target

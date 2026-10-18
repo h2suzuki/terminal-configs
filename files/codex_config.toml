@@ -34,8 +34,9 @@ command = "/usr/local/bin/jev"
 args = ["serve"]
 default_tools_approval_mode = "approve"
 tool_timeout_sec = 60
-
 # Codex speaks MCP 2026-07-28 only to stdio servers that set this env.
+env = { CODEX_MCP_PROTOCOL_VERSION = "2026-07-28" }
+
 [mcp_servers.mytask]
 command = "/usr/local/bin/mytask"
 default_tools_approval_mode = "approve"

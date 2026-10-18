@@ -16,6 +16,7 @@ import sys
 import tempfile
 import termios
 import time
+import tomllib
 import unittest
 import warnings
 from pathlib import Path
@@ -838,6 +839,16 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                     result.structured_content["usage"]["input_tokens"], expected_count
                 )
                 self.assertNotIn(KEY, str(result.content))
+
+
+class RegistrationTests(unittest.TestCase):
+    def test_codex_system_config_speaks_mcp_2026_07_28_to_jev(self):
+        """Codex uses MCP 2026-07-28 only with the feature on and the server's env set."""
+        config = tomllib.loads((ROOT / "files/codex_config.toml").read_text())
+        entry = config["mcp_servers"]["jev"]
+        self.assertEqual((entry["command"], entry["args"]), ("/usr/local/bin/jev", ["serve"]))
+        self.assertEqual(entry["env"], {"CODEX_MCP_PROTOCOL_VERSION": "2026-07-28"})
+        self.assertIs(config["features"]["mcp_2026_07_28"], True)
 
 
 class ContextGateTests(unittest.IsolatedAsyncioTestCase):

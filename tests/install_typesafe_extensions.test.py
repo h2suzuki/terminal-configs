@@ -98,6 +98,14 @@ class TypeSafeSetupTest(unittest.TestCase):
             self.assertIn("=> " + " ".join(call), "".join(outputs))
         self.assertFalse(any(call[0] == "jev" for call in calls))
 
+    def test_codex_takes_jev_from_the_system_config(self):
+        """A user entry would override the system one, so setup removes it and adds none."""
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertIn(["codex", "mcp", "remove", "jev"], calls)
+        self.assertFalse(any(call[:3] == ["codex", "mcp", "add"] for call in calls))
+
     def test_enable_failure_stops_instead_of_printing_success(self):
         self.env["TYPESAFE_TEST_FAIL_ENABLE"] = "1"
         result = self.run_setup()
