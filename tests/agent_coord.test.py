@@ -36,6 +36,7 @@ Claim map (ID -> requirement):
   F4-6   F4 a use declaration is recorded without taking the exclusive grant
   F6-1   F6 status shows self-report and observation separately, waiters, capabilities, service
   F7-1   F7 a caller acts only as the session it registered on this connection (or by token)
+  F7-2   4.3 the coordinator-issued token alone names and attaches its session; nothing else does
   F7-3   F7 unreachable daemon is diagnosed; no second ledger
   F8-1   F8 hooks: Claude Code and Codex payloads / outputs; Antigravity payloads / outputs
   F8-2   F8 doctor separates CLI/MCP, host/sandbox and notification capability
@@ -1695,6 +1696,20 @@ class StatusAndBoundaryTest(Direct):
         self.call("x", "release", sid="a", key="rig", generation=grant["generation"])
         with self.assertRaises(coord.CoordError):
             self.call("y", "attach", sid="a", native_id="wrong")
+
+    def test_f7_2_the_issued_token_alone_attaches_its_session(self):
+        """F7-2: the token join issues is the participation credential a stateless MCP call carries."""
+        self.join("a", self.repo)
+        self.join("b", self.wt)
+        token = self.call("a", "whoami", sid="a")["session"]["token"]
+        self.assertEqual(self.call("x", "attach", token=token)["session"]["sid"], "a")
+        self.call("x", "update", sid="a", status="working")
+        for bad in ("", "nope", None):
+            with self.subTest(token=bad), self.assertRaises(coord.CoordError) as ctx:
+                self.call("y", "attach", token=bad)
+            self.assertEqual(ctx.exception.code, -32001)
+        with self.assertRaises(coord.CoordError):
+            self.call("x", "attach", sid="b", token=token)
 
     def test_f7_child_attaches_by_its_parents_native_id(self):
         """F7: a Claude Code subagent proves itself with the parent's native id

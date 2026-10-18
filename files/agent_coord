@@ -1306,7 +1306,13 @@ class Ledger:
 
     def attach(self, conn: str, p: Json) -> Json:
         """Register this connection as an existing session, proven by native id, token, or a live ancestor's native id."""
-        sid = required(p, "sid", "sid")
+        token = p.get("token")
+        sid = p.get("sid") or next(
+            (s["sid"] for s in self.sessions.values() if token and s["token"] == token),
+            None,
+        )
+        if not sid:
+            raise CoordError("unknown member token: no session was issued it", -32001)
         session = self.sessions.get(sid)
         if session is None:
             raise CoordError(f"unknown session {sid}: join first", -32001)
