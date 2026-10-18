@@ -411,6 +411,10 @@ class JevSession:
 
     async def evaluate_file(self, path):
         # A model copying long Japanese state changed glyphs; reading the file sends it unchanged.
+        if not os.path.isabs(path):
+            raise JevError(
+                "Give an absolute path; the server's working directory is not the caller's."
+            )
         real = Path(path).resolve()
         if not real.is_file() or EVALUATE_FILE_DIR not in real.parent.parts[-2:]:
             raise JevError(
@@ -578,10 +582,10 @@ def create_server():
     ) -> dict[str, Any]:
         """Send the state and questions of a JSON file to Jev unchanged (a billed API call).
 
-        For backtest harnesses: the file must sit in a jev-evaluate-files directory or one of its
-        subdirectories and hold {"state": ..., "questions": ..., "model"?: ...}. Returns the answers
-        plus the resolved file and the sha256 of the sent state and questions. profile works as
-        in evaluate.
+        For backtest harnesses: path is absolute, and the file must sit in a jev-evaluate-files
+        directory or one of its subdirectories and hold {"state": ..., "questions": ...,
+        "model"?: ...}. Returns the answers plus the resolved file and the sha256 of the sent
+        state and questions. profile works as in evaluate.
         """
         session = session_for(profile)
         try:

@@ -609,6 +609,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 await self.session.evaluate_file(str(path))
         self.assertEqual(self.requests, [])
 
+    async def test_evaluate_file_requires_an_absolute_path(self):
+        """MCP 2026-07-28 requests stand alone; a relative path would depend on where the server started."""
+        path = self.request_file({"state": "s", "questions": REQUEST["questions"]})
+        base = path.parents[2]
+        with contextlib.chdir(base), self.assertRaisesRegex(jev.JevError, "absolute"):
+            await self.session.evaluate_file(str(path.relative_to(base)))
+        self.assertEqual(self.requests, [])
+
     async def test_evaluate_file_refuses_invalid_or_oversized_content(self):
         for content in ("not json", json.dumps(["state"]), json.dumps({"state": "s"})):
             with self.subTest(content=content), self.assertRaises(jev.JevError):

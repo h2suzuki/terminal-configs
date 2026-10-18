@@ -76,7 +76,7 @@ Codex は system の設定 (`/etc/codex/config.toml`) の登録だけを使い�
 MCP は `state`、`questions`、任意の `model` と `profile` だけを受け取り、型付き回答と利用量を返します。
 `profile` は保存済みのキーを名前で選ぶだけで、キーや送信先を指定する引数、キーを読み出すツールはありません。
 
-`evaluate_file` は、`jev-evaluate-files` ディレクトリにある JSON ファイルの `state` と `questions` をそのまま送ります (検証ハーネス用の仮のツール)。
+`evaluate_file` は、絶対パスで指定した `jev-evaluate-files` ディレクトリの JSON ファイルの `state` と `questions` をそのまま送ります (検証ハーネス用の仮のツール)。
 
 エージェントが `jev serve` を stdio MCP として起動し、接続終了まで維持します。
 公式 Python SDK の `AsyncTypeSafeClient` と HTTP 接続プールを再利用するので、
