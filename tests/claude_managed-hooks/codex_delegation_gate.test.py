@@ -702,8 +702,8 @@ class GateTest(unittest.TestCase):
         )  # dangling-ref-check: allow
         self.allow(
             self.rescue(
-                f"{NODE} task --write drafts/o.md -m gpt-5.6-sol --effort high --background --fresh"  # dangling-ref-check: allow
-                f" --json --model=gpt-5.6-luna -C {self.fx.worktree}"
+                f"{NODE} task --write drafts/o.md -m gpt-6.1-sol --effort high --background --fresh"  # dangling-ref-check: allow
+                f" --json --model=gpt-6-luna -C {self.fx.worktree}"
             )
         )
         self.allow(

@@ -17,13 +17,13 @@ codegraph・scout subagent・investigator subagent・implementer subagent・Code
 5. **Claude がレビュー**: implementer が返した差分を敵対的 / 受け入れレビューし、バグ・仕様逸脱・副作用を検査する。テスト結果は報告を鵜呑みにせず、ログか再実行で確かめる。修正は依頼文に所見を書いて implementer に戻すのが既定。回帰レビューは opus subagent (依頼文のみ渡す・effort 高・実装と別 agent) を milestone (機能完成 / test 成功 / commit・PR 形成 / merge 前) で回し、毎 edit 後には回さない。実装・受け入れ・検証設計・認定を同一 agent が兼務しない (兼務は多巡 loop の再発条件)。
 6. **高リスク変更は独立レビューを足す**: auth・認可・data-loss・migration・retry・idempotency・race・rollback・cache 整合性に触れる変更は、規模を問わず opus subagent の独立レビューを追加する。クロスモデルレビューが有益だと考えたら、ユーザーに提案してよい (実行はユーザーが求めた時だけ)。
 7. **クロスモデルレビューはユーザーが求めた時だけ**: Codex と Antigravity は既定では使わない。求められたら次のどちらかで行う。
-   - Codex: review 雛形 (`codex_order_lint --new review`) の発注書を `/codex:rescue` に渡す task。`--model gpt-6-astra --effort high` (Astra high)、報告書を書くため `--write`、code 変更は発注書で禁止する。発注から受け入れまでは `codex-delegation` skill に従う。`/codex:review` と `/codex:adversarial-review` はユーザー起動専用で、rescue subagent は review 系 subcommand を呼ばず task に変換する。
+   - Codex: review 雛形 (`codex_order_lint --new review`) の発注書を `/codex:rescue` に渡す task。`--model gpt-6.1-sol --effort high` (GPT-6.1-Sol high)、報告書を書くため `--write`、code 変更は発注書で禁止する。発注から受け入れまでは `codex-delegation` skill に従う。`/codex:review` と `/codex:adversarial-review` はユーザー起動専用で、rescue subagent は review 系 subcommand を呼ばず task に変換する。
    - Antigravity: `agy -p "<発注書の絶対 path を読み、書かれたとおりにレビューして所見を返せ>" --mode plan` を裸名の単独 Bash で実行する (`agy` は sandbox 除外 command)。`--mode plan` で編集させず、所見は標準出力で受け取る。
    どちらを使うかユーザーの指定が無ければ Codex を使う。
 
 ## Rules
 
-- **担い手の決裁 (2026-09-29 ユーザー決裁)**: 実装とテストは Sonnet 5.5 xhigh の subagent が既定。Codex は基本的に使わず、ユーザーがクロスモデルレビューを求めた時だけ使い、その時は Antigravity (`agy`) でもよい。Codex は Astra high (`gpt-6-astra`、effort `high`) を使う。
+- **担い手の決裁 (2026-09-29 ユーザー決裁)**: 実装とテストは Sonnet 5.5 xhigh の subagent が既定。Codex は基本的に使わず、ユーザーがクロスモデルレビューを求めた時だけ使い、その時は Antigravity (`agy`) でもよい。Codex は GPT-6.1-Sol high (`gpt-6.1-sol`、effort `high`) を使う (2026-10-18 ユーザー「codex の既定モデルが GPT-6.1-Sol high になっていない？」)。
 - **調査の担い手 (2026-09-30 ユーザー依頼)**: 調査も Sonnet 5.5 xhigh の subagent (investigator) が既定。
 - **小仕事の担い手 (2026-10-08 ユーザー依頼)**: 対象が決まった読み取りだけの小仕事は Haiku の subagent (scout) が既定。Haiku 5.5 は入力が 100K token を超えた要求の単価が 5 倍になるので、収まらない量は investigator に回す。model は版番号でなく alias で指定し、Claude Code の更新に合わせて最新版を使う。
 - **codegraph のツール選択**: `codegraph_explore` (自然言語 / symbol 群から関連 source)、`codegraph_search` (symbol の位置)、`codegraph_callers` / `codegraph_callees` / `codegraph_impact` (呼出元 / 呼出先 / 変更の波及)、`codegraph_node` / `codegraph_files` (個別 symbol / file)。intent に合うものを選ぶ。
@@ -33,7 +33,7 @@ codegraph・scout subagent・investigator subagent・implementer subagent・Code
 
 ## Output
 
-小さな確認は codegraph の適切なツール、対象が決まった検索・抜き出し・要約は scout、調査は investigator → Claude が根拠を確認、実装とテストは implementer → Claude レビュー、数行の自明な修正と文書編集は Claude 直接、高リスクは opus subagent の独立レビュー、クロスモデルレビューはユーザーが求めた時だけ Codex (Astra high) か Antigravity。
+小さな確認は codegraph の適切なツール、対象が決まった検索・抜き出し・要約は scout、調査は investigator → Claude が根拠を確認、実装とテストは implementer → Claude レビュー、数行の自明な修正と文書編集は Claude 直接、高リスクは opus subagent の独立レビュー、クロスモデルレビューはユーザーが求めた時だけ Codex (GPT-6.1-Sol high) か Antigravity。
 
 ## Related
 

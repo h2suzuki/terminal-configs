@@ -324,7 +324,7 @@ class CodexHookTest(unittest.TestCase):
         return code, out.getvalue(), surface
 
     def test_memory_hit_adds_context_without_blocking(self):
-        payload = {"prompt": "agent_coord", "model": "gpt-6-astra", "session_id": "s1"}
+        payload = {"prompt": "agent_coord", "model": "gpt-6.1-sol", "session_id": "s1"}
         code, output, surface = self.run_hook(payload, "Review purpose first")
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -336,7 +336,7 @@ class CodexHookTest(unittest.TestCase):
                 }
             },
         )
-        surface.assert_called_once_with(payload, "gpt-6-astra")
+        surface.assert_called_once_with(payload, "gpt-6.1-sol")
 
     def test_no_hit_is_silent(self):
         code, output, _ = self.run_hook({"prompt": "hello"}, None)
@@ -497,7 +497,7 @@ class ModelTagTest(unittest.TestCase):
         rows = [
             ("/m/major.md", "fable-5"),
             ("/m/minor.md", "fable-5.1"),
-            ("/m/raw.md", "claude-fable-5-1 gpt-6-astra"),
+            ("/m/raw.md", "claude-fable-5-1 gpt-6.1-sol"),
             ("/m/other.md", "opus-4.8"),
         ]
         self.con.executemany(

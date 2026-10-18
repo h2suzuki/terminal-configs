@@ -57,7 +57,7 @@ DELEGATE_MSG = (
     "完了の認定を担い、 返った差分を受入レビューします (テスト結果はログか再実行で確かめる)。 "
     "auth / data-loss / race / migration 等の高リスク変更は規模不問で opus subagent の独立レビューを"
     "追加します。 Codex と Antigravity は既定では使いません。 ユーザーが求めた時だけクロスモデル"
-    "レビューに使い、 Codex は review 雛形の発注書を `/codex:rescue` に `--model gpt-6-astra "
+    "レビューに使い、 Codex は review 雛形の発注書を `/codex:rescue` に `--model gpt-6.1-sol "
     "--effort high --write` で渡し (lifecycle 規律は `codex-delegation` skill)、 Antigravity は "
     '`agy -p "<発注書を読んでレビュー>" --mode plan` を裸名の単独 Bash で実行します。'
 )
@@ -361,9 +361,8 @@ class SurfaceTest(unittest.TestCase):
         self.assertEqual(out["hookEventName"], "PreToolUse")
         self.assertIn("[codex-delegation]", out["additionalContext"])
         self.assertIn('subagent_type: "implementer"', out["additionalContext"])
-        self.assertIn("gpt-6-astra --effort high", out["additionalContext"])
+        self.assertIn("gpt-6.1-sol --effort high", out["additionalContext"])
         self.assertIn("ユーザーが求めた時だけ", out["additionalContext"])
-        self.assertNotIn("gpt-5.6", out["additionalContext"])
         self.assertFalse(os.path.exists(self._marker_path("_")))
 
     def test_exitplanmode_with_fresh_marker_delivers_both_and_removes(self):

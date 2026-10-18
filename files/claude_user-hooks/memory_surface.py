@@ -1567,14 +1567,14 @@ class CodexStopSurfaceTest(unittest.TestCase):
             "hook_event_name": "Stop",
             "session_id": "session-1",
             "cwd": "/tmp",
-            "model": "gpt-6-astra",
+            "model": "gpt-6.1-sol",
             "last_assistant_message": "Read-only file system なので書き込めません。",
         }
         with mock.patch(f"{__name__}._host_recovery_check", return_value="実行形を照合せよ") as retrieve:
             result = _codex_stop_result(payload)
         self.assertEqual(result["decision"], "block")
         self.assertIn("実行形を照合せよ", result["reason"])
-        retrieve.assert_called_once_with("gpt-6-astra")
+        retrieve.assert_called_once_with("gpt-6.1-sol")
         with mock.patch(f"{__name__}._host_recovery_check") as retrieve:
             self.assertIsNone(_codex_stop_result({**payload, "stop_hook_active": True}))
             retrieve.assert_not_called()
@@ -1606,14 +1606,14 @@ class CodexStopSurfaceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "lesson.md")
             with open(path, "w", encoding="utf-8") as stream:
-                stream.write("check: 実行形を照合せよ\nwhen: prompt stop\nmodels: gpt-6-astra\n")
+                stream.write("check: 実行形を照合せよ\nwhen: prompt stop\nmodels: gpt-6.1-sol\n")
             with mock.patch(f"{__name__}.HOST_RECOVERY_MEMORY", path):
-                self.assertEqual(_host_recovery_check("gpt-6-astra"), "実行形を照合せよ")
+                self.assertEqual(_host_recovery_check("gpt-6.1-sol"), "実行形を照合せよ")
                 self.assertIsNone(_host_recovery_check(None))
                 self.assertIsNone(_host_recovery_check("opus-5"))
                 with open(path, "w", encoding="utf-8") as stream:
-                    stream.write("check: 実行形を照合せよ\nwhen: prompt\nmodels: gpt-6-astra\n")
-                self.assertIsNone(_host_recovery_check("gpt-6-astra"))
+                    stream.write("check: 実行形を照合せよ\nwhen: prompt\nmodels: gpt-6.1-sol\n")
+                self.assertIsNone(_host_recovery_check("gpt-6.1-sol"))
 
 
 class TurnMarkerTest(unittest.TestCase):
