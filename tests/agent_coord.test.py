@@ -2098,9 +2098,13 @@ class HookTest(Fixture):
             (source_root / local_codex["plugins"][0]["source"]["path"]).resolve(),
             plugin,
         )
-        shared_skill = source_root / "agent-coord-antigravity" / "skills" / "agent-coord"
+        shared_skill = (
+            source_root / "agent-coord-antigravity" / "skills" / "agent-coord"
+        )
         self.assertTrue(shared_skill.is_symlink())
-        self.assertEqual(shared_skill.resolve(strict=True), plugin / "skills" / "agent-coord")
+        self.assertEqual(
+            shared_skill.resolve(strict=True), plugin / "skills" / "agent-coord"
+        )
 
     def test_nested_codex_hook_uses_payload_thread_over_inherited_parent_env(self):
         payload = {"session_id": "nested-thread", "cwd": str(self.wt)}
@@ -2130,9 +2134,7 @@ class HookTest(Fixture):
             "PostToolUse",
             {**payload, "turn_id": "nested-turn", "tool_name": "Bash"},
         )
-        self.assertIn(
-            "1 unread", surfaced["hookSpecificOutput"]["additionalContext"]
-        )
+        self.assertIn("1 unread", surfaced["hookSpecificOutput"]["additionalContext"])
         stop = {**payload, "turn_id": "nested-turn"}
         self.assertEqual(
             self.codex_hook_as("outer-thread", "Stop", stop)["decision"], "block"
@@ -2164,7 +2166,9 @@ class HookTest(Fixture):
     def test_codex_hook_missing_payload_id_does_not_block_parent_unread(self):
         parent = self.daemon.client()
         self.addCleanup(parent.close)
-        parent.call("join", client="codex", native_id="outer-thread", cwd=str(self.repo))
+        parent.call(
+            "join", client="codex", native_id="outer-thread", cwd=str(self.repo)
+        )
         self.peer_posts("parent still has unread")
         self.assertEqual(
             self.codex_hook_as(
@@ -2746,24 +2750,32 @@ class HookTest(Fixture):
             return me.call("attach", sid=sid, native_id=native)["session"]["token"]
 
         cwd = str(self.wt)
-        start = context(self.hook("claude-code", "SessionStart", {"session_id": "s1", "cwd": cwd}))
+        start = context(
+            self.hook("claude-code", "SessionStart", {"session_id": "s1", "cwd": cwd})
+        )
         root = token("cc-s1", "s1")
         self.assertIn(f"member: {root}", start)
         for source in ("resume", "compact"):
             again = self.hook(
-                "claude-code", "SessionStart", {"session_id": "s1", "cwd": cwd, "source": source}
+                "claude-code",
+                "SessionStart",
+                {"session_id": "s1", "cwd": cwd, "source": source},
             )
             self.assertIn(f"member: {root}", context(again))
         child = context(
             self.hook(
-                "claude-code", "SubagentStart", {"session_id": "s1", "agent_id": "ag1", "cwd": cwd}
+                "claude-code",
+                "SubagentStart",
+                {"session_id": "s1", "agent_id": "ag1", "cwd": cwd},
             )
         )
         own = token("cc-ag1", "ag1")
         self.assertNotEqual(own, root)
         self.assertIn(f"member: {own}", child)
         self.assertNotIn(root, child)
-        codex = context(self.hook("codex", "SessionStart", {"session_id": "th1", "cwd": cwd}))
+        codex = context(
+            self.hook("codex", "SessionStart", {"session_id": "th1", "cwd": cwd})
+        )
         self.assertIn(f"member: {token('codex-th1', 'th1')}", codex)
 
     def test_mcp_manifests_start_the_adapter_without_an_identity(self):
@@ -2776,8 +2788,12 @@ class HookTest(Fixture):
         )
         for path in manifests:
             with self.subTest(manifest=path):
-                server = json.loads((root / path).read_text())["mcpServers"]["agent_coord"]
-                self.assertEqual((server["command"], server["args"]), ("agent_coord", ["mcp"]))
+                server = json.loads((root / path).read_text())["mcpServers"][
+                    "agent_coord"
+                ]
+                self.assertEqual(
+                    (server["command"], server["args"]), ("agent_coord", ["mcp"])
+                )
         codex = json.loads((root / "agent-coord/mcp/codex.json").read_text())
         self.assertEqual(
             codex["mcpServers"]["agent_coord"]["env"],
@@ -2844,7 +2860,9 @@ class HookTest(Fixture):
         self.assertIn("joined as cc-child-1", context)
         self.assertIn("Parent: cc-root", context)
         self.assertIn("--as cc-child-1", context)
-        self.assertNotIn('as="', context)  # MCP calls carry the child's own member instead
+        self.assertNotIn(
+            'as="', context
+        )  # MCP calls carry the child's own member instead
         self.assertIn("SendMessage", context)
         me.call("attach", sid="cc-child-1", native_id="child-1")
         self.assertEqual(me.call("peek", sid="cc-child-1")["unread"], 0)
@@ -3281,8 +3299,12 @@ class McpTest(Fixture):
         self.text("send", member=root, to="cc-child", text="PING-CHILD")
         self.assertIn("PING-CHILD", self.text("catchup", member=child))
         self.assertNotIn("PING-CHILD", self.text("catchup", member=root))
-        statuses = {s["sid"]: s["status"] for s in self.client.call("status")["sessions"]}
-        self.assertEqual((statuses["cc-root"], statuses["cc-child"]), ("unset", "working"))
+        statuses = {
+            s["sid"]: s["status"] for s in self.client.call("status")["sessions"]
+        }
+        self.assertEqual(
+            (statuses["cc-root"], statuses["cc-child"]), ("unset", "working")
+        )
 
     def test_mcp_2_a_left_session_is_not_revived_by_its_member(self):
         a = self.member("cc-a")
@@ -3304,11 +3326,19 @@ class McpTest(Fixture):
                 "arguments": {"member": a},
             },
         }
-        spawn = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "stale", "CODEX_THREAD_ID": "th1"}
+        spawn = {
+            "CLAUDECODE": "1",
+            "CLAUDE_CODE_SESSION_ID": "stale",
+            "CODEX_THREAD_ID": "th1",
+        }
         out = io.StringIO()
         with patch.dict(os.environ, spawn):
-            self.assertEqual(coord.run_mcp(io.StringIO(json.dumps(call) + "\n"), out), 0)
-        self.assertIn("cc-a", json.loads(out.getvalue())["result"]["content"][0]["text"])
+            self.assertEqual(
+                coord.run_mcp(io.StringIO(json.dumps(call) + "\n"), out), 0
+            )
+        self.assertIn(
+            "cc-a", json.loads(out.getvalue())["result"]["content"][0]["text"]
+        )
         sids = {s["sid"] for s in self.client.call("status")["sessions"]}
         self.assertEqual(sids, {"cc-a"})
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -3327,7 +3357,9 @@ class McpTest(Fixture):
                 result = self.rpc(method, params)["result"]
                 self.assertEqual(result["resultType"], "complete")
                 info = result["_meta"]["io.modelcontextprotocol/serverInfo"]
-                self.assertEqual(info, {"name": "agent-coord", "version": coord.VERSION})
+                self.assertEqual(
+                    info, {"name": "agent-coord", "version": coord.VERSION}
+                )
         listed = self.rpc("tools/list")["result"]
         self.assertEqual((listed["ttlMs"], listed["cacheScope"]), (300000, "public"))
         legacy = self.rpc("initialize", {"protocolVersion": "2025-11-25"}, meta=None)
@@ -3344,7 +3376,9 @@ class McpTest(Fixture):
         unknown = self.rpc("tools/call", {"name": "nope", "arguments": {}})
         self.assertEqual(unknown["error"]["code"], -32602)
         self.assertIsNone(
-            self.adapter.dispatch({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            self.adapter.dispatch(
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
         )
 
     def test_mcp_5_a_restarted_daemon_serves_the_next_call(self):
@@ -3359,29 +3393,45 @@ class McpTest(Fixture):
         """MCP-5: without a daemon the server still answers discovery and says why a call failed."""
         self.daemon.stop()
         lines = [
-            {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": META}},
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server/discover",
+                "params": {"_meta": META},
+            },
             {
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
-                "params": {"_meta": META, "name": "whoami", "arguments": {"member": "m"}},
+                "params": {
+                    "_meta": META,
+                    "name": "whoami",
+                    "arguments": {"member": "m"},
+                },
             },
         ]
         out = io.StringIO()
         with patch.dict(os.environ, {"AGENT_COORD_NO_AUTOSTART": "1"}):
-            code = coord.run_mcp(io.StringIO("".join(json.dumps(m) + "\n" for m in lines)), out)
+            code = coord.run_mcp(
+                io.StringIO("".join(json.dumps(m) + "\n" for m in lines)), out
+            )
         self.assertEqual(code, 0)
         discover, call = (json.loads(line) for line in out.getvalue().splitlines())
         self.assertEqual(discover["result"]["supportedVersions"], ["2026-07-28"])
         self.assertTrue(call["result"]["isError"])
-        self.assertIn("start it with: agent_coord serve --daemon", call["result"]["content"][0]["text"])
+        self.assertIn(
+            "start it with: agent_coord serve --daemon",
+            call["result"]["content"][0]["text"],
+        )
 
     def test_mcp_tool_schemas_ask_for_the_member_and_no_other_identity(self):
         for spec in self.rpc("tools/list")["result"]["tools"]:
             with self.subTest(tool=spec["name"]):
                 schema = spec["inputSchema"]
                 self.assertIn("member", schema["required"])
-                self.assertFalse({"as", "sid", "token", "native_id"} & set(schema["properties"]))
+                self.assertFalse(
+                    {"as", "sid", "token", "native_id"} & set(schema["properties"])
+                )
         names = {t["name"] for t in coord.MCP_TOOLS}
         self.assertIn("send", names)
         self.assertFalse({"worktree", "force_release"} & names)
@@ -3475,7 +3525,12 @@ class WaitTest(Fixture):
         adapter = coord.McpAdapter(self.daemon.client)
         member = self.peer("w4").call("whoami", sid="w4")["session"]["token"]
         listed = adapter.dispatch(
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": META}}
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {"_meta": META},
+            }
         )["result"]["tools"]
         spec = next(t for t in listed if t["name"] == "wait")
         self.assertEqual(
