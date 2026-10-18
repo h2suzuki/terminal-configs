@@ -1102,7 +1102,7 @@ class Ledger:
             and (
                 s["sid"] in connected
                 or (s["last_seen"] or 0) >= horizon
-                or s.get("inbox")
+                or (s.get("inbox") and s.get("parent_sid") is None)
             )
         ]
 
@@ -2972,6 +2972,8 @@ def hook_dispatch(
         )
         parent_sid = session_id_for(identity.client, parent_native)
         ensure_session(client, parent_identity)
+        # The socket a subagent's hook sees is its parent's.
+        identity = Identity(identity.client, identity.native_id, identity.cwd)
     if role == "start":
         joined = ensure_session(client, identity, parent_sid=parent_sid)
         if adapter.name == "codex":

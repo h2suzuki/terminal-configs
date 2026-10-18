@@ -29,8 +29,9 @@ Claim map (ID -> requirement):
   F3-5   F3 Claude Code sessions are woken through the inbox socket their hooks report
          (CLAUDE_CODE_MESSAGING_SOCKET); no undocumented registry is read and no auth line is sent
   F3-6   F3 Codex sessions are woken with `codex queue --thread <id>`; Antigravity is pull-only
-  F3-7   F3 a Claude Code session is present while its inbox is live, however long it is silent;
-         a wake that finds the socket gone drops the inbox (Codex / Antigravity: silence TTL only)
+  F3-7   F3 a Claude Code root session is present while its inbox is live, however long it is
+         silent; a wake that finds the socket gone drops the inbox; a subagent never holds its
+         parent's inbox (subagents, Codex and Antigravity: silence TTL only)
   F4-1   F4 acquire is atomic and exclusive; the conflict answer names owner, purpose, time
   F4-2   F4 release verifies owner and generation; a stale release never frees a newer grant
   F4-3   F4 leave marks held resources unconfirmed, never free; force needs a user action + reason
@@ -1294,6 +1295,31 @@ class NotificationTest(Direct):
         self.call("a", "send", sid="a", to="idle@wt", text="by name")
         with self.assertRaisesRegex(coord.CoordError, "no session named"):
             self.call("a", "send", sid="a", to="gone@clone", text="nobody")
+
+    def test_f3_7_a_parents_inbox_does_not_keep_a_subagent_present(self):
+        """F3-7: the inbox proves the root session alive, not a subagent that went silent."""
+        inbox = self.claude_inbox("N-root")
+        self.join("a", self.repo)
+        for conn, sid, native, parent in (
+            ("root", None, "N-root", None),
+            ("spawn", "cc-child", "agent-1", "cc-N-root"),
+        ):
+            self.call(
+                conn,
+                "join",
+                sid=sid,
+                client="claude-code",
+                native_id=native,
+                cwd=str(self.wt),
+                parent_sid=parent,
+                inbox=str(inbox.path),
+            )
+            self.co.disconnect(conn)
+        self.clock.advance(coord.PRESENCE_TTL + 1)
+        self.call("a", "send", sid="a", to="project", text="who is here?")
+        sessions = {s["sid"]: s for s in self.call("", "status")["sessions"]}
+        self.assertEqual(sum(sessions["cc-N-root"]["deliveries"].values()), 1)
+        self.assertEqual(sessions["cc-child"]["deliveries"], {})
 
     def test_f3_subagent_delivery_wakes_the_parents_inbox_with_a_relay_note(self):
         """F3: a Claude Code subagent has no inbox of its own; a message to it wakes
@@ -2728,15 +2754,27 @@ class HookTest(Fixture):
         self.assertIn("sender offline; no reply expected", coord.render_catchup(caught))
 
     def test_f3_5_claude_hooks_register_the_socket_claude_code_exports(self):
-        """F3-5: the socket in a hook's CLAUDE_CODE_MESSAGING_SOCKET is where wakes go."""
+        """F3-5: the socket in a hook's CLAUDE_CODE_MESSAGING_SOCKET is where wakes go.
+
+        A subagent's hooks see its parent's socket, so they record no inbox for it."""
         inbox = self.claude_inbox("s1")
+        cwd = str(self.wt)
         with patch.dict(os.environ, {"CLAUDE_CODE_MESSAGING_SOCKET": str(inbox.path)}):
+            self.hook("claude-code", "SessionStart", {"session_id": "s1", "cwd": cwd})
             self.hook(
-                "claude-code", "SessionStart", {"session_id": "s1", "cwd": str(self.wt)}
+                "claude-code",
+                "SubagentStart",
+                {"session_id": "s1", "agent_id": "ag1", "cwd": cwd},
             )
         self.peer_posts("wake up")
         self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
         self.assertEqual(inbox.lines[0]["type"], "user")
+        with contextlib.closing(
+            coord.sqlite3.connect(self.home / "ledger.sqlite3")
+        ) as db:
+            inboxes = dict(db.execute("select sid, inbox from sessions"))
+        self.assertEqual(inboxes["cc-s1"], str(inbox.path))
+        self.assertIsNone(inboxes["cc-ag1"])
 
     def test_mcp_4_start_hooks_inject_each_sessions_own_member(self):
         me = self.daemon.client()
