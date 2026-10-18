@@ -269,6 +269,10 @@ class ClientAdapter:
     def wake(self, session: Json, text: str) -> bool:
         return False
 
+    def gone(self, session: Json) -> bool:
+        """After a failed wake: whether the wake channel is closed for good."""
+        return False
+
     def hook_inbox(self) -> str | None:
         """Where this client takes wake messages, as its hooks are told."""
         return None
@@ -367,6 +371,22 @@ class ClaudeCodeAdapter(ClientAdapter):
             message = {"type": "user", "message": {"role": "user", "content": text}}
             sock.sendall(json_line(message).encode())
             return True
+        except OSError:
+            return False
+        finally:
+            sock.close()
+
+    def gone(self, session: Json) -> bool:
+        path = session.get("inbox")
+        if not path:
+            return False
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(1)
+            sock.connect(path)
+            return False
+        except (FileNotFoundError, ConnectionRefusedError):
+            return True  # no socket file, or no listener behind it: the session exited
         except OSError:
             return False
         finally:
@@ -1071,15 +1091,27 @@ class Ledger:
         return session
 
     def present_sessions(self) -> list[Json]:
-        """Sessions that can be addressed: not left, and connected or seen within PRESENCE_TTL."""
+        """Sessions that can be addressed: not left, and connected, seen within PRESENCE_TTL or holding an inbox."""
         connected = set(self.bound.values())
         horizon = self.now() - PRESENCE_TTL
+        # Claude Code lists a local session only while its inbox is bound; a wake drops a dead one.
         return [
             s
             for s in self.sessions.values()
             if s["left_at"] is None
-            and (s["sid"] in connected or (s["last_seen"] or 0) >= horizon)
+            and (
+                s["sid"] in connected
+                or (s["last_seen"] or 0) >= horizon
+                or s.get("inbox")
+            )
         ]
+
+    def drop_inbox(self, sid: str, path: str) -> None:
+        """Forget an inbox nobody listens on, unless the hook has since reported another."""
+        session = self.sessions.get(sid)
+        if session and session.get("inbox") == path:
+            session["inbox"] = None
+            self.touch("sessions", session)
 
     def resolve_sid(self, ref: str) -> str:
         if ref in self.sessions:
@@ -2205,9 +2237,14 @@ class Coordinator:
             recipient = self.transact(
                 lambda owner=owner: self.ledger.sessions.get(owner or "")
             )
-            ok = recipient is not None and adapter_for(recipient["client"]).wake(
-                recipient, self._wake_text(recipient, plans)
-            )
+            ok = False
+            if recipient is not None:
+                adapter = adapter_for(recipient["client"])
+                ok = adapter.wake(recipient, self._wake_text(recipient, plans))
+                if not ok and adapter.gone(recipient):
+                    self.transact(
+                        lambda r=recipient: self.ledger.drop_inbox(r["sid"], r["inbox"])
+                    )
             for plan in plans:
                 outcome = {
                     "sid": plan["session"]["sid"],

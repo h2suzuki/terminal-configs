@@ -29,6 +29,8 @@ Claim map (ID -> requirement):
   F3-5   F3 Claude Code sessions are woken through the inbox socket their hooks report
          (CLAUDE_CODE_MESSAGING_SOCKET); no undocumented registry is read and no auth line is sent
   F3-6   F3 Codex sessions are woken with `codex queue --thread <id>`; Antigravity is pull-only
+  F3-7   F3 a Claude Code session is present while its inbox is live, however long it is silent;
+         a wake that finds the socket gone drops the inbox (Codex / Antigravity: silence TTL only)
   F4-1   F4 acquire is atomic and exclusive; the conflict answer names owner, purpose, time
   F4-2   F4 release verifies owner and generation; a stale release never frees a newer grant
   F4-3   F4 leave marks held resources unconfirmed, never free; force needs a user action + reason
@@ -1260,6 +1262,38 @@ class NotificationTest(Direct):
         self.call("a", "send", sid="a", to="repo", text="moved")
         self.assertTrue(wait_for(lambda: len(new.lines) >= 1))
         self.assertEqual(old.lines, [])
+
+    def test_f3_7_a_live_inbox_keeps_a_silent_claude_code_session_present(self):
+        """F3-7: the inbox, not the silence TTL, says a Claude Code session is alive; a dead one is dropped."""
+        live, dead = self.claude_inbox("N-live"), self.claude_inbox("N-dead")
+        self.join("a", self.repo)
+        for sid, cwd, name, inbox in (
+            ("live", self.wt, "idle@wt", live),
+            ("dead", self.clone, "gone@clone", dead),
+        ):
+            self.call(
+                sid,
+                "join",
+                client="claude-code",
+                native_id=f"N-{sid}",
+                cwd=str(cwd),
+                name=name,
+                inbox=str(inbox.path),
+            )
+            self.co.disconnect(sid)
+        dead.close()
+        self.clock.advance(coord.PRESENCE_TTL + 1)
+        self.call("a", "send", sid="a", to="project", text="anyone idle?")
+        self.assertTrue(wait_for(lambda: len(live.lines) >= 1))
+
+        def deliveries(sid: str) -> dict:
+            sessions = self.call("", "status")["sessions"]
+            return next(s["deliveries"] for s in sessions if s["sid"] == sid)
+
+        self.assertTrue(wait_for(lambda: deliveries("cc-N-dead") == {"unavailable": 1}))
+        self.call("a", "send", sid="a", to="idle@wt", text="by name")
+        with self.assertRaisesRegex(coord.CoordError, "no session named"):
+            self.call("a", "send", sid="a", to="gone@clone", text="nobody")
 
     def test_f3_subagent_delivery_wakes_the_parents_inbox_with_a_relay_note(self):
         """F3: a Claude Code subagent has no inbox of its own; a message to it wakes
