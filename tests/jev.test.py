@@ -744,6 +744,25 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result.is_error)
             self.assertIn("jev api-key set", str(result.content))
 
+    async def test_mcp_answers_carry_a_concrete_output_schema(self):
+        """Hook subagents read structuredContent, so each tool declares the answer shape."""
+        path = self.request_file({"state": "s", "questions": REQUEST["questions"]})
+        async with Client(jev.create_server()) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            results = {
+                "evaluate": await client.call_tool("evaluate", REQUEST),
+                "evaluate_file": await client.call_tool("evaluate_file", {"path": str(path)}),
+            }
+        for name, extra in (("evaluate", set()), ("evaluate_file", {"file", "sha256"})):
+            with self.subTest(tool=name):
+                schema = tools[name].output_schema
+                self.assertLessEqual({"model", "usage", "answers"} | extra, set(schema["properties"]))
+                self.assertLessEqual({"model", "usage"} | extra, set(schema["required"]))
+                self.assertFalse(results[name].is_error, results[name].content)
+                content = results[name].structured_content
+                self.assertEqual(content["answers"], response_body()["answers"])
+                self.assertLessEqual(extra, set(content))
+
     async def test_each_profile_uses_its_own_key(self):
         """Verification queries name their profile; the production key is never used for them."""
         testing = jev.JevSession(profile="test")

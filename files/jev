@@ -518,6 +518,11 @@ def create_server():
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
+    from typesafe_sdk import SystemOneResponse
+
+    class EvaluatedFile(SystemOneResponse):
+        file: str
+        sha256: str
 
     sessions = {}
 
@@ -553,7 +558,7 @@ def create_server():
         questions: dict,
         model: str = "jev-latest",
         profile: str = DEFAULT_PROFILE,
-    ) -> dict[str, Any]:
+    ) -> SystemOneResponse:
         """Ask Jev typed questions via the official Python SDK (a billed API call).
 
         state is text, a JSON object, or an array. questions maps names to
@@ -577,9 +582,7 @@ def create_server():
             readOnlyHint=True, destructiveHint=False, openWorldHint=True
         ),
     )
-    async def evaluate_file(
-        path: str, profile: str = DEFAULT_PROFILE
-    ) -> dict[str, Any]:
+    async def evaluate_file(path: str, profile: str = DEFAULT_PROFILE) -> EvaluatedFile:
         """Send the state and questions of a JSON file to Jev unchanged (a billed API call).
 
         For backtest harnesses: path is absolute, and the file must sit in a jev-evaluate-files
