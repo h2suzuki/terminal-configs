@@ -273,6 +273,7 @@ run claude mcp add mytask --scope user -- /usr/local/bin/mytask
 codex mcp remove mytask    # Codex takes mytask from the system config; a user entry would override it
 
 # agent-coord plugin (host-wide session ledger; the CLI ships with the base setup)
+agent_coord stop    # A running daemon keeps the old binary; the next call starts the new one, ledger kept
 run claude plugin marketplace add /usr/local/share/agent_plugins
 run claude plugin install agent-coord@terminal-configs
 run claude plugin update agent-coord@terminal-configs
