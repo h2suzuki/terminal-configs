@@ -233,16 +233,9 @@ fi
 
 claude mcp remove playwright --scope user    # Browser operations now use CLI + skills
 
-# Chrome DevTools MCP
-CHROME_DEVTOOLS_ROOT_ARGS=
-if [ "$(id -u)" -eq 0 ]; then
-    CHROME_DEVTOOLS_ROOT_ARGS=--chrome-arg=--no-sandbox   # chrome's own sandbox refuses to start as uid 0
-fi
+# Chrome DevTools MCP (the launcher drops Chrome's sandbox only for root)
 claude mcp remove chrome-devtools --scope user
-run claude mcp add --scope user chrome-devtools -- npx -y chrome-devtools-mcp@latest --headless --isolated --memory-debugging --no-usage-statistics --no-performance-crux $CHROME_DEVTOOLS_ROOT_ARGS
-codex mcp remove playwright
-codex mcp remove chrome-devtools
-run codex mcp add chrome-devtools -- npx -y chrome-devtools-mcp@latest --headless --isolated --memory-debugging --no-usage-statistics --no-performance-crux $CHROME_DEVTOOLS_ROOT_ARGS
+run claude mcp add --scope user chrome-devtools -- chrome_devtools_mcp
 
 # Codex plugin
 run claude plugin marketplace add openai/codex-plugin-cc
@@ -254,14 +247,10 @@ claude mcp remove codex --scope user    # Codex MCP is supersedded by Codex plug
 claude mcp remove codegraph --scope user
 run npm install -g @colbymchenry/codegraph
 run claude mcp add codegraph --scope user -- codegraph serve --mcp
-codex mcp remove codegraph
-run codex mcp add codegraph -- codegraph serve --mcp
 
 # Cloud Run MCP
 claude mcp remove cloud-run --scope user
 run claude mcp add cloud-run --scope user -- npx -y @google-cloud/cloud-run-mcp
-codex mcp remove cloud-run
-run codex mcp add cloud-run -- npx -y @google-cloud/cloud-run-mcp
 
 # Toolbox MCP (launcher derives BIGQUERY_PROJECT, required at startup, from gcloud)
 claude mcp remove toolbox --scope user
@@ -270,9 +259,10 @@ run claude mcp add toolbox --scope user -- toolbox_bigquery_mcp
 # mytask MCP (work-ledger service)
 claude mcp remove mytask --scope user
 run claude mcp add mytask --scope user -- /usr/local/bin/mytask
-# Codex takes mytask from the system config. codex mcp add/remove copy every system server into
-# the user config, so drop that copy; a later copy then carries the current system entry.
-codex mcp remove mytask
+
+# Codex takes every MCP server from the system config. codex mcp add/remove would copy them all
+# into the user config, where the copies override it; drop the copies earlier setups left.
+run codex_prune_user_mcp
 
 # agent-coord plugin (host-wide session ledger; the CLI ships with the base setup)
 agent_coord stop    # A running daemon keeps the old binary; the next call starts the new one, ledger kept

@@ -389,6 +389,8 @@ copy claude_memory_sync             /usr/local/bin/claude_memory_sync
 copy claude_memory_surface_analyzer /usr/local/bin/claude_memory_surface_analyzer
 copy claude_unverified_claims       /usr/local/bin/claude_unverified_claims
 copy toolbox_bigquery_mcp           /usr/local/bin/toolbox_bigquery_mcp
+copy chrome_devtools_mcp            /usr/local/bin/chrome_devtools_mcp
+copy codex_prune_user_mcp           /usr/local/bin/codex_prune_user_mcp
 copy claude_court_guard             /usr/local/bin/claude_court_guard
 copy claude_hook_bundle             /usr/local/bin/claude_hook_bundle
 copy shared_cli/mytask             /usr/local/bin/mytask

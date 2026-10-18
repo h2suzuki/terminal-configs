@@ -53,6 +53,9 @@ command = "npx"
 args = ["-y", "@google-cloud/cloud-run-mcp"]
 default_tools_approval_mode = "writes"
 
+[mcp_servers.chrome-devtools]
+command = "chrome_devtools_mcp"
+
 # Disable Canva tools and their skill descriptions in Codex.
 # Remote plugin enablement is account-managed, so disable skills by stable name.
 [apps.connector_68df33b1a2d081918778431a9cfca8ba] # Canva

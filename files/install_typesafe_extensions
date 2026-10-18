@@ -68,10 +68,6 @@ run codex plugin add typesafe@typesafe-ai
 claude mcp remove jev --scope user
 run claude mcp add jev --scope user -- /usr/local/bin/jev serve
 
-# Codex takes jev from the system config. codex mcp add/remove copy every system server into
-# the user config, so drop that copy; a later copy then carries the current system entry.
-codex mcp remove jev
-
 
 # Copy directly into Antigravity's directory: the default shared symlink target
 # (~/.agents/skills) would also expose a duplicate skill to Codex.
