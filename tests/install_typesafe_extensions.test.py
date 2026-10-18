@@ -29,6 +29,8 @@ if name == "claude" and args == ["plugin", "list"]:
     print("typesafe@typesafe-ai: " + ("enabled" if (root / "enabled").exists() else "disabled"))
 if name == "claude" and args == ["plugin", "list", "--json"]:
     print(json.dumps([{"id":"typesafe@typesafe-ai","scope":"user","enabled":(root / "enabled").exists()}]))
+if name == "codex" and args == ["plugin", "list"]:
+    print("typesafe@typesafe-ai  installed, enabled")
 if args[:2] == ["mcp", "remove"]:
     sys.exit(1)
 """
