@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, TextIO, cast
 
 VERSION = "0.2.14"
-DB_SCHEMA_VERSION = 6
+DB_SCHEMA_VERSION = 7
 MCP_PROTOCOL_VERSION = "2025-11-25"
 EVENT_TTL = 24 * 3600  # undelivered talk outlives any real session by then
 JOIN_BACKFILL = 3600  # a newcomer sees the last hour on its scopes
@@ -233,6 +233,7 @@ class Identity:
     client: str
     native_id: str | None
     cwd: str
+    inbox: str | None = None
 
 
 CLIENT_PREFIX = {"claude-code": "cc", "codex": "codex", "antigravity": "agy"}
@@ -263,6 +264,10 @@ class ClientAdapter:
 
     def wake(self, session: Json, text: str) -> bool:
         return False
+
+    def hook_inbox(self) -> str | None:
+        """Where this client takes wake messages, as its hooks are told."""
+        return None
 
     def hook_native(self, payload: Json) -> str | None:
         return payload.get("session_id")
@@ -305,13 +310,6 @@ class ClaudeCodeAdapter(ClientAdapter):
             env.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
         )
 
-    @staticmethod
-    def registry_dir() -> Path:
-        return Path(
-            os.environ.get("AGENT_COORD_CLAUDE_REGISTRY")
-            or os.path.expanduser("~/.claude/sessions")
-        )
-
     def hook_native(self, payload: Json) -> str | None:
         # Subagent hooks carry the child in agent_id and the parent in session_id;
         # ordinary hooks carry only session_id, naming the current session.
@@ -349,49 +347,19 @@ class ClaudeCodeAdapter(ClientAdapter):
             "SubagentStop": "end",
         }.get(event, "nudge")
 
-    def inbox(self, native_id: str) -> tuple[str, str | None] | None:
-        """The session's inbox socket and auth key from the registry Claude Code publishes."""
-        directory = self.registry_dir()
-        try:
-            names = sorted(os.listdir(directory))
-        except OSError:
-            return None
-        for name in names:
-            if not name.endswith(".json"):
-                continue
-            try:
-                with open(directory / name, encoding="utf-8") as stream:
-                    record = json.load(stream)
-            except (OSError, ValueError):
-                continue
-            if record.get("sessionId") != native_id or not record.get(
-                "messagingSocketPath"
-            ):
-                continue
-            stem = name[: -len(".json")]
-            token = None
-            for candidate in names:
-                if candidate.startswith(stem + ".") and candidate.endswith(".key"):
-                    try:
-                        token = (
-                            (directory / candidate).read_text(encoding="utf-8").strip()
-                        )
-                    except OSError:
-                        token = None
-            return str(record["messagingSocketPath"]), token
-        return None
+    def hook_inbox(self) -> str | None:
+        # Documented for hooks since 2.1.224; the auth token only proves the session's own children.
+        return os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET") or None
 
     def wake(self, session: Json, text: str) -> bool:
-        found = self.inbox(session["native_id"] or "")
-        if not found:
+        path = session.get("inbox")
+        if not path:
             return False
-        path, token = found
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.settimeout(5)
             sock.connect(path)
-            if token:
-                sock.sendall(json_line({"type": "auth", "token": token}).encode())
+            # The line format is not documented; this shape was verified against a live session.
             message = {"type": "user", "message": {"role": "user", "content": text}}
             sock.sendall(json_line(message).encode())
             return True
@@ -530,7 +498,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   last_seen REAL, left_at REAL, cursor INTEGER NOT NULL DEFAULT 0,
   nudged INTEGER NOT NULL DEFAULT 0, queued_through INTEGER NOT NULL DEFAULT 0,
   stop_blocked_through INTEGER NOT NULL DEFAULT 0,
-  gap_through INTEGER, gap_reason TEXT);
+  gap_through INTEGER, gap_reason TEXT, inbox TEXT);
 CREATE TABLE IF NOT EXISTS events(
   seq INTEGER PRIMARY KEY, ts REAL, kind TEXT, actor TEXT, scope_kind TEXT,
   scope_key TEXT, body TEXT);
@@ -563,7 +531,7 @@ TABLES: dict[str, tuple[tuple[str, ...], list[str]]] = {
             "sid client native_id name task status cwd common_dir repo_top checkout branch"
             " project model parent_sid turn_active turn_id token joined_at updated_at"
             " last_seen left_at cursor"
-            " nudged queued_through stop_blocked_through gap_through gap_reason"
+            " nudged queued_through stop_blocked_through gap_through gap_reason inbox"
         ),
     ),
     "events": (("seq",), cols("seq ts kind actor scope_kind scope_key body")),
@@ -642,6 +610,8 @@ class Journal:
                 self.db.execute(
                     "ALTER TABLE sessions ADD COLUMN stop_blocked_through INTEGER NOT NULL DEFAULT 0"
                 )
+            if "inbox" not in columns:
+                self.db.execute("ALTER TABLE sessions ADD COLUMN inbox TEXT")
             # Retired worktree ownership never participates in message delivery.
             # Remove its old storage in place while keeping sessions and unread
             # deliveries in this same database.
@@ -1157,6 +1127,7 @@ class Ledger:
                 "queued_through",
                 "stop_blocked_through",
                 "turn_id",
+                "inbox",
             )
         }
         out["updated_ago"] = fmt_ago(session["updated_at"], ts)
@@ -1243,8 +1214,9 @@ class Ledger:
             "stop_blocked_through": 0,
             "gap_through": None,
             "gap_reason": None,
+            "inbox": None,
         }
-        for key in ("client", "native_id", "task", "model"):
+        for key in ("client", "native_id", "task", "model", "inbox"):
             if p.get(key) is not None:
                 session[key] = p[key]
         if parent_sid is not None:
@@ -1332,6 +1304,9 @@ class Ledger:
                 " (a subagent's parent native id is also accepted)",
                 -32001,
             )
+        if by_native and p.get("inbox"):
+            # Only the session's own hook knows its socket.
+            session["inbox"] = p["inbox"]
         session["last_seen"] = self.now()
         self.touch("sessions", session)
         self.bind(conn, sid)
@@ -2529,7 +2504,9 @@ def ensure_session(
         )
     sid = session_id_for(identity.client, identity.native_id)
     try:
-        attached = client.call("attach", sid=sid, native_id=identity.native_id)
+        attached = client.call(
+            "attach", sid=sid, native_id=identity.native_id, inbox=identity.inbox
+        )
     except CoordError as error:
         if error.code != -32001:
             raise
@@ -2551,6 +2528,7 @@ def ensure_session(
         name=name,
         model=model,
         parent_sid=parent_sid,
+        inbox=identity.inbox,
     )
 
 
@@ -2911,7 +2889,10 @@ def hook_main(client_name: str, event: str, stdin: TextIO, stdout: TextIO) -> in
             stdout.write(json_line(output))
         return 0
     identity = Identity(
-        adapter.name, str(native), adapter.hook_cwd(payload) or os.getcwd()
+        adapter.name,
+        str(native),
+        adapter.hook_cwd(payload) or os.getcwd(),
+        adapter.hook_inbox(),
     )
     role = adapter.hook_role(event)
     try:
@@ -2981,7 +2962,9 @@ def hook_dispatch(
     parent_native = adapter.hook_parent_native(payload)
     parent_sid = None
     if parent_native:
-        parent_identity = Identity(identity.client, parent_native, identity.cwd)
+        parent_identity = Identity(
+            identity.client, parent_native, identity.cwd, identity.inbox
+        )
         parent_sid = session_id_for(identity.client, parent_native)
         ensure_session(client, parent_identity)
     if role == "start":
@@ -3477,10 +3460,10 @@ def doctor(identity: Identity, autostart: bool, out: TextIO = sys.stdout) -> int
     lines.append(
         f"session: client={identity.client} native_id={identity.native_id or '(none: joins as anon)'} sid={sid}"
     )
-    if identity.client == "claude-code" and identity.native_id:
-        found = ClaudeCodeAdapter().inbox(identity.native_id)
+    if identity.client == "claude-code":
+        inbox = ClaudeCodeAdapter().hook_inbox()
         lines.append(
-            f"notify: push via inbox socket {found[0] if found else '(session not in the registry: pull only)'}"
+            f"notify: push via inbox socket {inbox or '(no CLAUDE_CODE_MESSAGING_SOCKET: pull only)'}"
         )
     elif identity.client == "codex":
         lines.append("notify: push via `codex queue --thread`")

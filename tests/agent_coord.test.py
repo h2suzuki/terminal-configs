@@ -26,7 +26,8 @@ Claim map (ID -> requirement):
   F3-2   F3 no self-notification: own broadcast, own resolve, own release never come back
   F3-3   F3 subscribers and wake pushes happen after commit, outside the lock; rollback pushes nothing
   F3-4   F3 notification state per delivery: pending / pushed / unavailable / pull, and ack removes it
-  F3-5   F3 Claude Code sessions are woken through the documented inbox socket found in the registry
+  F3-5   F3 Claude Code sessions are woken through the inbox socket their hooks report
+         (CLAUDE_CODE_MESSAGING_SOCKET); no undocumented registry is read and no auth line is sent
   F3-6   F3 Codex sessions are woken with `codex queue --thread <id>`; Antigravity is pull-only
   F4-1   F4 acquire is atomic and exclusive; the conflict answer names owner, purpose, time
   F4-2   F4 release verifies owner and generation; a stale release never frees a newer grant
@@ -152,6 +153,9 @@ def wait_for(predicate: Any, timeout: float = 3.0) -> bool:
     return bool(predicate())
 
 
+HOST_SESSION_ENV = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")
+
+
 class Fixture(unittest.TestCase):
     """Temp home, three repos (main + linked worktree, a clone, a same-named other repo)."""
 
@@ -165,8 +169,6 @@ class Fixture(unittest.TestCase):
         self.other = make_repo(self.tmp / "elsewhere", "repo")
         self.wt = self.tmp / "wt" / "repo" / "feature"
         git("worktree", "add", "-q", str(self.wt), "-b", "feature", cwd=str(self.repo))
-        self.registry = self.tmp / "claude-sessions"
-        self.registry.mkdir()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.codex_log = self.tmp / "codex.log"
@@ -175,11 +177,13 @@ class Fixture(unittest.TestCase):
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         self.env = {
             "AGENT_COORD_HOME": str(self.home),
-            "AGENT_COORD_CLAUDE_REGISTRY": str(self.registry),
             "PATH": f"{self.bin}:{os.environ.get('PATH', '')}",
         }
-        self.saved = {k: os.environ.get(k) for k in self.env}
+        self.saved = {k: os.environ.get(k) for k in (*self.env, *HOST_SESSION_ENV)}
         os.environ.update(self.env)
+        # A test hook must never wake the session running the tests.
+        for key in HOST_SESSION_ENV:
+            os.environ.pop(key, None)
         self.addCleanup(self.restore_env)
 
     def restore_env(self) -> None:
@@ -189,24 +193,10 @@ class Fixture(unittest.TestCase):
             else:
                 os.environ[key] = value
 
-    def register_claude_session(self, native: str) -> InboxServer:
-        """Mimic ~/.claude/sessions/<pid>.json plus a bound inbox socket."""
-        sock = self.tmp / f"{native[:6]}.sock"
-        server = InboxServer(sock)
+    def claude_inbox(self, native: str) -> InboxServer:
+        """A bound inbox socket, as Claude Code exports it to hooks in CLAUDE_CODE_MESSAGING_SOCKET."""
+        server = InboxServer(self.tmp / f"{native[:6]}.sock")
         self.addCleanup(server.close)
-        pid = 1000 + len(os.listdir(self.registry))
-        (self.registry / f"{pid}.abc.key").write_text("tok-" + native)
-        (self.registry / f"{pid}.json").write_text(
-            json.dumps(
-                {
-                    "pid": pid,
-                    "sessionId": native,
-                    "messagingSocketPath": str(sock),
-                    "kind": "interactive",
-                    "status": "idle",
-                }
-            )
-        )
         return server
 
 
@@ -246,9 +236,10 @@ class LedgerTest(Direct):
         ).replace(
             "  nudged INTEGER NOT NULL DEFAULT 0, queued_through INTEGER NOT NULL DEFAULT 0,\n"
             "  stop_blocked_through INTEGER NOT NULL DEFAULT 0,\n"
-            "  gap_through INTEGER, gap_reason TEXT);",
+            "  gap_through INTEGER, gap_reason TEXT, inbox TEXT);",
             "  nudged INTEGER NOT NULL DEFAULT 0, gap_through INTEGER, gap_reason TEXT);",
         )
+        self.assertNotIn("inbox", old_schema)
         db.executescript(old_schema)
         db.execute("PRAGMA user_version=1")
         db.execute("INSERT INTO sessions(sid) VALUES('old-session')")
@@ -268,11 +259,12 @@ class LedgerTest(Direct):
         self.assertIn("turn_id", columns)
         self.assertIn("queued_through", columns)
         self.assertIn("stop_blocked_through", columns)
+        self.assertIn("inbox", columns)
         row = journal.db.execute(
-            "SELECT sid, parent_sid, turn_active, turn_id, queued_through, stop_blocked_through "
-            "FROM sessions WHERE sid='old-session'"
+            "SELECT sid, parent_sid, turn_active, turn_id, queued_through, stop_blocked_through,"
+            " inbox FROM sessions WHERE sid='old-session'"
         ).fetchone()
-        self.assertEqual(tuple(row), ("old-session", None, 0, None, 0, 0))
+        self.assertEqual(tuple(row), ("old-session", None, 0, None, 0, 0, None))
 
     def test_retired_worktree_storage_is_dropped_without_losing_messages(self):
         legacy = self.tmp / "old-worktrees.sqlite3"
@@ -1183,9 +1175,16 @@ class NotificationTest(Direct):
         self.assertEqual([e["kind"] for e in pushed], ["message"])
 
     def test_f3_4_delivery_state_pending_pushed_unavailable_pull(self):
-        inbox = self.register_claude_session("N-b")
+        inbox = self.claude_inbox("N-b")
         self.join("a", self.repo)
-        self.call("b", "join", client="claude-code", native_id="N-b", cwd=str(self.wt))
+        self.call(
+            "b",
+            "join",
+            client="claude-code",
+            native_id="N-b",
+            cwd=str(self.wt),
+            inbox=str(inbox.path),
+        )
         self.call(
             "c", "join", client="antigravity", native_id="C-c", cwd=str(self.clone)
         )
@@ -1193,7 +1192,7 @@ class NotificationTest(Direct):
             "d", "join", client="claude-code", native_id="ghost", cwd=str(self.clone)
         )
         self.call("a", "send", sid="a", to="project", text="wake up")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
 
         def state(conn: str, sid: str) -> str:
             return self.call(conn, "peek", sid=sid)["deliveries"][0]["state"]
@@ -1211,31 +1210,62 @@ class NotificationTest(Direct):
         self.assertEqual(self.call("b", "peek", sid="cc-N-b")["deliveries"], [])
 
     def test_f3_5_claude_code_is_woken_through_its_registered_inbox_socket(self):
-        inbox = self.register_claude_session("N-b")
+        """F3-5: the messaging token proves only the session's own children, so none is sent."""
+        inbox = self.claude_inbox("N-b")
         self.join("a", self.repo)
-        self.call("b", "join", client="claude-code", native_id="N-b", cwd=str(self.wt))
+        self.call(
+            "b",
+            "join",
+            client="claude-code",
+            native_id="N-b",
+            cwd=str(self.wt),
+            inbox=str(inbox.path),
+        )
         self.call("a", "send", sid="a", to="repo", text="hello b")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
-        auth, message = inbox.lines[:2]
-        self.assertEqual(auth, {"type": "auth", "token": "tok-N-b"})
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
+        message = inbox.lines[0]
         self.assertEqual(message["type"], "user")
         self.assertEqual(message["message"]["role"], "user")
         self.assertIn("1 unread", message["message"]["content"])
         self.call("a", "send", sid="a", to="repo", text="again")
         time.sleep(0.3)
-        self.assertEqual(len(inbox.lines), 2)  # same unread range: one wake only
+        self.assertEqual(len(inbox.lines), 1)  # same unread range: one wake only
         self.call("b", "ack", sid="cc-N-b", through=self.co.ledger.last_seq)
         self.call("a", "send", sid="a", to="repo", text="new range")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 4, timeout=10))
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2, timeout=10))
+
+    def test_f3_5_only_the_sessions_own_hook_moves_its_inbox(self):
+        """F3-5: a restarted client reports a new socket by native id; a token holder cannot redirect wakes."""
+        old, new = self.claude_inbox("N-old"), self.claude_inbox("N-new")
+        self.call(
+            "b",
+            "join",
+            client="claude-code",
+            native_id="N-b",
+            cwd=str(self.wt),
+            inbox=str(old.path),
+        )
+        token = self.call("b", "whoami", sid="cc-N-b")["session"]["token"]
+        self.call("x", "attach", token=token, inbox=str(self.tmp / "elsewhere.sock"))
+        self.call("h", "attach", sid="cc-N-b", native_id="N-b", inbox=str(new.path))
+        self.join("a", self.repo)
+        self.call("a", "send", sid="a", to="repo", text="moved")
+        self.assertTrue(wait_for(lambda: len(new.lines) >= 1))
+        self.assertEqual(old.lines, [])
 
     def test_f3_subagent_delivery_wakes_the_parents_inbox_with_a_relay_note(self):
         """F3: a Claude Code subagent has no inbox of its own; a message to it wakes
         its parent's inbox instead, prefixed with a relay note, and stays keyed to the
         child's sid. If the parent has left, the delivery is unavailable."""
-        inbox = self.register_claude_session("N-root")
+        inbox = self.claude_inbox("N-root")
         self.join("a", self.repo)
         self.call(
-            "root", "join", client="claude-code", native_id="N-root", cwd=str(self.wt)
+            "root",
+            "join",
+            client="claude-code",
+            native_id="N-root",
+            cwd=str(self.wt),
+            inbox=str(inbox.path),
         )
         self.call(
             "spawn",
@@ -1247,8 +1277,8 @@ class NotificationTest(Direct):
             parent_sid="cc-N-root",
         )
         self.call("a", "send", sid="a", to="cc-child", text="for the child")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
-        message = inbox.lines[1]["message"]["content"]
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
+        message = inbox.lines[0]["message"]["content"]
         self.assertIn("Delivery for your subagent cc-child", message)
         self.assertIn("SendMessage", message)
         self.assertIn("catchup --as cc-child", message)
@@ -1273,10 +1303,15 @@ class NotificationTest(Direct):
     def test_f3_nested_subagent_delivery_relays_through_the_root_inbox(self):
         """F3: only the root session owns an inbox socket, so a delivery for a nested
         subagent relays through it, naming the subagent the unread belongs to."""
-        inbox = self.register_claude_session("N-root")
+        inbox = self.claude_inbox("N-root")
         self.join("a", self.repo)
         self.call(
-            "root", "join", client="claude-code", native_id="N-root", cwd=str(self.wt)
+            "root",
+            "join",
+            client="claude-code",
+            native_id="N-root",
+            cwd=str(self.wt),
+            inbox=str(inbox.path),
         )
         self.call(
             "spawn",
@@ -1297,8 +1332,8 @@ class NotificationTest(Direct):
             parent_sid="cc-child",
         )
         self.call("a", "send", sid="a", to="cc-grandchild", text="for the grandchild")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
-        message = inbox.lines[1]["message"]["content"]
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
+        message = inbox.lines[0]["message"]["content"]
         self.assertIn("Delivery for your subagent cc-grandchild", message)
         self.assertIn("catchup --as cc-grandchild", message)
         self.assertIn("unread event(s) for subagent cc-grandchild", message)
@@ -1311,10 +1346,15 @@ class NotificationTest(Direct):
     def test_f3_a_reparented_subagent_still_relays_through_the_root_inbox(self):
         """F3: a nested subagent joins under the root and only later moves under the agent
         that spawned it; the relay follows the chain as it stands, not as it was joined."""
-        inbox = self.register_claude_session("N-root")
+        inbox = self.claude_inbox("N-root")
         self.join("a", self.repo)
         self.call(
-            "root", "join", client="claude-code", native_id="N-root", cwd=str(self.wt)
+            "root",
+            "join",
+            client="claude-code",
+            native_id="N-root",
+            cwd=str(self.wt),
+            inbox=str(inbox.path),
         )
         self.call(
             "spawn",
@@ -1336,15 +1376,20 @@ class NotificationTest(Direct):
         )
         self.call("nested", "reparent", sid="cc-grandchild", parent_sid="cc-child")
         self.call("a", "send", sid="a", to="cc-grandchild", text="for the grandchild")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
-        message = inbox.lines[1]["message"]["content"]
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
+        message = inbox.lines[0]["message"]["content"]
         self.assertIn("Delivery for your subagent cc-grandchild", message)
         self.assertIn("catchup --as cc-grandchild", message)
 
-    def join_subagents(self, count: int) -> list[str]:
+    def join_subagents(self, count: int, inbox: InboxServer | None = None) -> list[str]:
         """A Claude Code root and `count` subagents, all in the worktree the tests broadcast to."""
         self.call(
-            "root", "join", client="claude-code", native_id="N-root", cwd=str(self.wt)
+            "root",
+            "join",
+            client="claude-code",
+            native_id="N-root",
+            cwd=str(self.wt),
+            inbox=str(inbox.path) if inbox else None,
         )
         sids = [f"cc-child{i}" for i in range(count)]
         for i, sid in enumerate(sids):
@@ -1507,15 +1552,15 @@ class NotificationTest(Direct):
         """F3: end to end through the inbox socket, one broadcast is one injected user message."""
         self.co.wakes.put(False)
         self.co.waker.join(5)
-        inbox = self.register_claude_session("N-root")
+        inbox = self.claude_inbox("N-root")
         self.join("a", self.repo)
-        children = self.join_subagents(3)
+        children = self.join_subagents(3, inbox)
         self.call("a", "send", sid="a", to="repo", text="all hands")
         self.co._wake_pending()
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
         time.sleep(0.3)  # a second message, if any, would land by now
-        self.assertEqual(len(inbox.lines), 2)  # auth line + one user message
-        content = inbox.lines[1]["message"]["content"]
+        self.assertEqual(len(inbox.lines), 1)
+        content = inbox.lines[0]["message"]["content"]
         for sid in children:
             self.assertIn(f"catchup --as {sid}", content)
         self.assertEqual(self.delivery_states("cc-N-root", *children), ["pushed"] * 4)
@@ -1846,7 +1891,7 @@ class ScenarioTest(Fixture):
         self.assertEqual(b.call("status")["resources"][0]["owner"], "b")
 
     def test_v5_catchup_recovers_when_the_wake_channel_fails(self):
-        """V5: the wake push fails (no registry entry); unread survives for catchup."""
+        """V5: the wake push fails (no inbox registered); unread survives for catchup."""
         a, _ = self.join("a", self.repo)
         b = self.daemon.client()
         self.addCleanup(b.close)
@@ -2635,6 +2680,17 @@ class HookTest(Fixture):
         caught = parent.call("catchup", sid="codex-root-a")
         self.assertEqual(caught["last_seq"], seq)
         self.assertIn("sender offline; no reply expected", coord.render_catchup(caught))
+
+    def test_f3_5_claude_hooks_register_the_socket_claude_code_exports(self):
+        """F3-5: the socket in a hook's CLAUDE_CODE_MESSAGING_SOCKET is where wakes go."""
+        inbox = self.claude_inbox("s1")
+        with patch.dict(os.environ, {"CLAUDE_CODE_MESSAGING_SOCKET": str(inbox.path)}):
+            self.hook(
+                "claude-code", "SessionStart", {"session_id": "s1", "cwd": str(self.wt)}
+            )
+        self.peer_posts("wake up")
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
+        self.assertEqual(inbox.lines[0]["type"], "user")
 
     def test_f8_1_claude_code_hooks_join_and_nudge(self):
         start = self.hook(

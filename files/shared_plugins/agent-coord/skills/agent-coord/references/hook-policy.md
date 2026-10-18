@@ -43,7 +43,7 @@ This inspection is not proof of a successful wake in every target session.
 | Recipient | Current agent-coord route | Status / boundary |
 |---|---|---|
 | Codex | `codex queue --thread <native-id> --message <reminder>` | External CLI queue; the daemon reserves one slot per unread range. An active turn uses hooks instead. |
-| Claude Code | Session inbox socket, with an auth line when a key is available | Not MCP Channels. The recipient's inbound controls still apply.[5] |
+| Claude Code | The inbox socket its hooks report (`CLAUDE_CODE_MESSAGING_SOCKET`), no auth line | Not MCP Channels. The recipient's inbound controls still apply.[5] |
 | Antigravity | `PreInvocation` injects unread context; `Stop` can continue once | Pull only: no working external idle-wake route has been established here. |
 
 The route depends on the **recipient**, not the sender. A Codex MCP `send`
@@ -63,16 +63,20 @@ issue URLs. It is not an open automatic-registration fix.
 
 ### Claude Code inbox versus Channels
 
-`ClaudeCodeAdapter.inbox()` resolves `messagingSocketPath` from the local session
-registry and reads the matching key when available. `wake()` sends newline-delimited
-JSON over a Unix socket: an optional `type: auth` line, then a `type: user` message.
+Claude Code exports the session's inbox socket to hooks as
+`CLAUDE_CODE_MESSAGING_SOCKET`, before any hook runs.[5] Each agent-coord hook
+passes that path when it attaches by native ID, and the coordinator stores it on
+the session; a member-token attach cannot change it. `wake()` writes one
+newline-delimited `type: user` message to the stored socket. No session registry
+is read.
 
-The official inbox documentation publishes the socket environment variable
-`CLAUDE_CODE_MESSAGING_SOCKET`, token variable `CLAUDE_CODE_MESSAGING_TOKEN`, and
-auth-line format. Auth is optional on Linux/WSL and macOS, required on native
-Windows.[5] This adapter uses Unix sockets; Windows named-pipe support is not
-implemented. Do not infer a stable public contract for every registry field or
-wire-message field from documentation of the socket and auth line alone.
+The official documentation defines only the optional auth line, whose token
+`CLAUDE_CODE_MESSAGING_TOKEN` proves a message came from the session's own child
+processes. The coordinator posts to other sessions, so it sends no auth line and
+the receiving session's inbound controls apply (a bypass-mode session holds the
+wake for approval by default). The `type: user` line shape is not documented;
+it was verified by delivering to a live session. This adapter uses Unix sockets;
+Windows named-pipe support is not implemented.
 
 Channels is a separate, documented MCP extension using `claude/channel` and
 `notifications/claude/channel`, enabled explicitly in Claude Code.[6] Agent-coord
