@@ -2283,8 +2283,7 @@ class Handler(socketserver.StreamRequestHandler):
                         )
                     )
                 elif method == "subscribe":
-                    self.reply(rpc_result(req_id, {"subscribed": True}))
-                    self.stream(co)
+                    self.stream(co, req_id)
                     return
                 elif method == "shutdown":
                     self.reply(rpc_result(req_id, {"stopping": True}))
@@ -2310,10 +2309,12 @@ class Handler(socketserver.StreamRequestHandler):
             self.server.log(f"{method} failed: {error!r}")
             return rpc_error(req_id, -32603, f"internal error: {error}")
 
-    def stream(self, co: Coordinator) -> None:
+    def stream(self, co: Coordinator, req_id: object) -> None:
         events: queue.Queue[Json] = queue.Queue()
         co.subscribe(events.put)
         try:
+            # Confirm only once registered, so nothing committed after the reply is missed.
+            self.reply(rpc_result(req_id, {"subscribed": True}))
             while not self.server.stopping:
                 try:
                     event = events.get(timeout=1)
