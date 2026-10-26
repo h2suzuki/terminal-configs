@@ -43,6 +43,8 @@ coding に着手する前に plan を立てる discipline。 設計の option sp
 5. **検証順序**
 6. **制約ごとの目的と反証検査**: user が言葉で付けた制約 (「X 経由で」「Y を使って」「Z しない」) ごとに、目的を 1 行と、その制約を破ったら失敗する実行可能な検査を 1 つ書く。検査は文ではなく出した物 (process・呼び出し先・出力) を見る。実装前に置き、完了報告に結果を添える
 
+提示する設計が、ユーザーの決める仕組み・方針・作業の流れ・構成なら、概要を出す前に `independent-design-panel` を通し、評価役の比較結果を概要に添える。
+
 最後に 「この設計で合意か」 を問う。 user 合意 phrase が明示されるまで substantive Edit / Write は hold する。 user の 「進めて良い」 が設計合意を含むか曖昧なら概要を先に出す。
 
 ### Phase 3: Inherit (skip when applicable)
@@ -123,4 +125,5 @@ documented rationale 継承 case:
 - `verbalize-before-action` — 判断 / 推奨を発話前に self-rebut (Phase 2 の verbalize 規律)
 - `report-by-evidence` — 判定 / 推奨 / 影響評価の根拠提示
 - `commit-discipline` — 実装後の commit 規律
+- `independent-design-panel` — ユーザーが決める設計を提示する前に、独立した設計者と作者を伏せた評価役で客観性を得る
 - `work-out-before-asking` — 合意を求める fork を、場面と推奨付きで出す
