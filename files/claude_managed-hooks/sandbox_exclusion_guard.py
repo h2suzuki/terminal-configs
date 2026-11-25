@@ -52,7 +52,8 @@ from sandbox_exclusions import (
 SANDBOX_SYMPTOM = re.compile(
     r"Permission denied|Operation not permitted|Read-only file system|"
     r"Could not resolve host|Network is unreachable|Connection timed out|"
-    r"Temporary failure in name resolution|\bEACCES\b|\bEPERM\b",
+    r"Temporary failure in name resolution|Device or resource busy|"
+    r"\bEACCES\b|\bEPERM\b|\bEBUSY\b",
     re.IGNORECASE,
 )
 # git の config 書込失敗行 — 行頭で照合し、ソースや教訓の本文を読んだだけの出力には反応しない。
@@ -361,6 +362,17 @@ def _handle_failure(payload: dict, patterns: list[str], cmd: str) -> int:
             "書き込んだ値を読み返せない事実から実行環境を推論しないでください。 同じ file "
             "でも、 一覧にある除外コマンド経由なら読めます (例: 認証情報を直接 cat すると "
             "拒否されるが、 対応する CLI を裸名で呼べば読める)。"
+        )
+    elif (verdict := _classify(cmd, patterns))[0] == "sandboxed":
+        _, normalized, reason = verdict
+        # 文面は意図的に冗長: 誤帰属の訂正と再実行の手順を両方書き下すため trim しない
+        message = (
+            f"この Bash 呼び出しは{SANDBOXED_WHY[reason]}ため、除外コマンド `{normalized}` を"
+            "含んでいても sandbox 内で走りました。 この失敗は sandbox の制限ではなく、"
+            "呼び方が原因です。 `git -C`・`cd`・先頭の変数代入・`command` を外し、作業 directory は "
+            "Bash tool の cwd か、サブコマンドが受け付ける絶対 path 引数で指定して、"
+            "除外コマンドだけを裸名で並べた別の Bash 呼び出しとして再実行してください。 "
+            "この再実行より前に、コマンドをユーザーに渡さず、sandbox のせいと結論づけないでください。"
         )
     elif mentioned := _indirect_mentions(cmd, patterns):
         if not claim_once(payload, "failure-indirect"):
@@ -730,6 +742,35 @@ class GateTest(unittest.TestCase):
         context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("`git`", context)
         self.assertIn("呼び方が原因", context)
+
+    def _ebusy_failure(self, cmd: str, session_id: str) -> dict:
+        return {
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "tool_input": {"command": cmd},
+            "tool_response": {
+                "stderr": "error: failed to delete '.git/worktrees/x': Device or resource busy"
+            },
+            "session_id": session_id,
+        }
+
+    def test_failure_of_a_sandboxed_form_names_the_calling_form_every_time(self):
+        payload = self._ebusy_failure("git -C /repo worktree prune -v", "ebusy")
+        for _ in range(2):
+            _, stdout, _ = self._emit_for(payload)
+            context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("git -C /repo worktree prune -v", context)
+            self.assertIn(SANDBOXED_WHY["git -C"], context)
+            self.assertIn("呼び方が原因", context)
+            self.assertIn("ユーザーに渡さず", context)
+
+    def test_failure_of_a_bare_form_does_not_blame_the_calling_form(self):
+        payload = self._ebusy_failure("git worktree prune -v", "ebusy-bare")
+        _, stdout, _ = self._emit_for(payload)
+        context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn(SANDBOXED_WHY["git -C"], context)
+        self.assertNotIn("呼び方が原因", context)
+        self.assertNotIn("ユーザーに渡さず", context)
 
     def test_failure_stays_silent_without_a_sandbox_symptom(self):
         payload = {
