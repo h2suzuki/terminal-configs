@@ -86,9 +86,10 @@ ls -d ~/.claude/memory ~/.claude/memory.pre-git \
 - **push 失敗が続く時の一次切り分けは `gh auth status`**: https 認証は
   /etc/gitconfig の `gh auth git-credential` helper 経由なので、gh が未認証だと
   pull/push だけが失敗する
-- **diverged (pull failed が続く) 時**: 自動 rebase が中断された状態。clone 内で
-  `git -C /var/lib/claude-rag-memory/claude-lessons-learned pull --rebase --autostash`
-  を実行して conflict を手で解消 → `claude_memory_sync --full` で index を揃える
+- **diverged (pull failed が続く) 時**: 自動 rebase が中断された状態。clone を作業
+  ディレクトリにしたセッションで、裸の `git pull --rebase --autostash` を実行して
+  conflict を手で解消 → `claude_memory_sync --full` で index を揃える。clone の外の
+  セッションからは、`git -C` は hook に止められ、`cd` は作業ディレクトリを戻される
 - **clone MISSING/BROKEN**: `install_claude_extensions` の再実行が唯一の復旧手順
   (clone 専用 subcommand は持たない設計)
 - **--retire は順序を内蔵**: git rm → commit → push → index --delete の順を CLI
