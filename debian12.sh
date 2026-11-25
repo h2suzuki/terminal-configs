@@ -129,7 +129,8 @@ copy_tree()
     run install --directory "$@" "$DST"
     for child in "$TOP_DIR/$DNAME"/* "$TOP_DIR/$DNAME"/.[!.]*; do
         [ -e "$child" ] || continue   # empty source dir: glob stays literal
-        run cp -r --preserve=mode "$child" "$DST/"
+        # -L: agy plugin install rejects a symlink that points outside the plugin
+        run cp -rL --preserve=mode "$child" "$DST/"
     done
 }
 
