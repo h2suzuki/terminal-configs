@@ -1,14 +1,15 @@
 ---
 name: sandbox-host-recovery
-description: Diagnose Read-only file system, Permission denied, or Operation not permitted from an already-authorized host operation before declaring it blocked or handing it to the operator.
-when_to_use: TRIGGER when an already-authorized command fails with "Read-only file system", "Permission denied", or "Operation not permitted", or before saying the sandbox blocks an operation or handing a command to the operator. SKIP when policy forbids the operation or the user explicitly denied approval.
+description: Diagnose Read-only file system, Permission denied, Operation not permitted, or Device or resource busy from an already-authorized host operation before declaring it blocked or handing it to the operator.
+when_to_use: TRIGGER when an already-authorized command fails with "Read-only file system", "Permission denied", "Operation not permitted", or "Device or resource busy", or before saying the sandbox blocks an operation or handing a command to the operator. SKIP when policy forbids the operation or the user explicitly denied approval.
 ---
 
 # Read-only file system and Permission denied: fix the invocation first
 
-**For an already-authorized operation, `Read-only file system`, `Permission denied` and
-`Operation not permitted` are a reason to diagnose the invocation, not proof of missing permission.**
-An approved host command invoked inside the sandbox can fail with these messages.
+**For an already-authorized operation, `Read-only file system`, `Permission denied`,
+`Operation not permitted` and `Device or resource busy` are a reason to diagnose the invocation, not
+proof of missing permission.** An approved host command invoked inside the sandbox can fail with these
+messages; deleting a path the sandbox bind-mounts, such as `.git/worktrees/<name>`, fails with the last.
 
 - **Never conclude "the sandbox prevents this" or hand the command to the operator from that error
   alone.** Diagnose and correct the call yourself before changing the plan.
