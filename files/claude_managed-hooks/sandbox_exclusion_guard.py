@@ -3,8 +3,9 @@
 Sandbox excluded-command hook for Bash.
 
 SessionStart proactively injects the live excludedCommands roster once per session.
-PreToolUse denies path-prefixed and sudo forms and warns on other wrappers, all
-of which miss the match and fall back into the sandbox. PostToolUseFailure and
+PreToolUse denies, every time, an excluded command in a form that misses the match
+and falls back into the sandbox: path prefix, sudo and other wrappers, `git -C`, cd,
+an assignment, `command`. PostToolUseFailure and
 PostToolUse (a failure hidden by `; echo` or a pipe) answer sandbox-looking
 output with the live excludedCommands roster, so a wrong calling form is not
 misread as a sandbox limit, nor git's config-lock error as a held lock. A failure on a
@@ -13,11 +14,11 @@ is not evidence of running inside the sandbox. Before a call that runs on the ho
 the empty mode-444 .git/config.lock a sandbox mask leaves behind is removed.
 
 A Bash call reaches the host only when every command in it is excluded, so an
-excluded command behind cd, an assignment, `command` or `git -C` gets a warning.
+excluded command behind cd, an assignment, `command` or `git -C` is denied.
 
 Exit:
-  0: pass, or advise with hookSpecificOutput.additionalContext
-  2: a path-prefixed or sudo-wrapped excluded command is blocked
+  0: pass, or advise with hookSpecificOutput.additionalContext (roster, failure answers)
+  2: an excluded command in a form that stays in the sandbox is blocked
 
 Always exits 0 on any unexpected error (fail-open).
 """
@@ -79,6 +80,23 @@ SANDBOXED_WHY = {
     "command": "`command` を前置している",
     "git -C": "`git -C` / `-c` / `--git-dir` を使っている (anthropics/claude-code#95455)",
 }
+# 文面は意図的に冗長: 止めた理由と再実行の手順を両方書き下すため trim しない
+DENY_TEMPLATE = (
+    "sandbox-exclusion-guard: {subject} を block しました。{cause}"
+    "sandbox 内では `.git/config` / `.git/worktrees` への書込みと network が失敗し、"
+    "その失敗は sandbox の制限と取り違えやすいため、実行前に止めました。\n\n"
+    "Retry: 除外コマンド `{normalized}` だけを、別の Bash 呼び出しの segment 先頭に裸名で置いてください。 "
+    "host で走るのは呼び出し内の全 command が除外コマンドの時だけで、 "
+    "`cd … &&`・先頭の変数代入・`command`・wrapper はどれも呼び出しを sandbox に残します。 "
+    "git は Bash tool の cwd の repo に対して `git <サブコマンド>` で実行し、 "
+    "`git -C` / `-c` / `--git-dir` は使いません。 "
+    "同じ project 内の別 directory なら、先に単独の `cd <dir>` の Bash 呼び出しで移ってから git を裸名で実行します。 "
+    "project 外の directory は harness が cwd を戻す "
+    "(実測: `cd /var/lib/claude-rag-memory/claude-lessons-learned` の後に"
+    "「Shell cwd was reset to <元の cwd>」) ので、 "
+    "EnterWorktree でその repo の worktree に入るか、 その repo 自身の session で行ってください。\n"
+    "hook 自身はファイルを変更していません。\n"
+)
 SEPARATOR = re.compile(r"&&|\|\||[;|&\n]")  # top-level 制御演算子のみ
 COMMENT = re.compile(r"#.*$", re.MULTILINE)
 # $(...)/`...` は host 化不能ゆえマスクして segment 対象外にする (F1)。
@@ -169,8 +187,6 @@ def _classify(cmd: str, patterns: list[str]) -> tuple[str, str, str]:
 
 def _emit(event: str, msg: str) -> None:
     output: dict[str, str] = {"hookEventName": event, "additionalContext": msg}
-    if event == "PreToolUse":
-        output["permissionDecision"] = "allow"
     sys.stdout.write(
         json.dumps({"hookSpecificOutput": output}, ensure_ascii=False) + "\n"
     )
@@ -424,28 +440,23 @@ def _run(payload: object, patterns: list[str] | None = None) -> int:
             _clear_before_host_run(payload)
         return 0
     if decision == "sandboxed":
-        if not claim_once(payload, f"sandboxed-{reason}"):
-            return 0
-        message = (
-            f"除外コマンド `{normalized}` を呼んでいますが、 この Bash 呼び出しは"
-            f"{SANDBOXED_WHY[reason]}ため sandbox 内で走ります。 host で走らせるには、 "
-            "除外コマンドだけを裸名で並べた別の Bash 呼び出しに分けてください "
-            "(`cd` の代わりに絶対 path を使う)。"
-            "この警告は同一セッション中、その種別につき 1 回だけ表示されます。"
+        sys.stderr.write(
+            DENY_TEMPLATE.format(
+                subject=f"excluded command `{normalized}`",
+                cause=f"この Bash 呼び出しは{SANDBOXED_WHY[reason]}ため、除外に一致せず sandbox 内で走ります。 ",
+                normalized=normalized,
+            )
         )
-        _emit("PreToolUse", message + _roster_suffix(payload, patterns))
-        return 0
+        return 2
     if decision == "warn":
-        if not claim_once(payload, reason):
-            return 0
-        message = (
-            f"`{reason}` 経由で除外コマンド `{normalized}` を呼んでいます。 wrapper は "
-            "照合前に剥がされないため、この形は除外に一致せず sandbox 内で走ります。 "
-            f"`{normalized}` を segment 先頭に置いて直接呼んでください。"
-            "この警告は同一セッション中、その種別につき 1 回だけ表示されます。"
+        sys.stderr.write(
+            DENY_TEMPLATE.format(
+                subject=f"`{reason}` 経由の excluded command `{normalized}`",
+                cause="wrapper は照合前に剥がされないため、この形は除外に一致せず sandbox 内で走ります。 ",
+                normalized=normalized,
+            )
         )
-        _emit("PreToolUse", message + _roster_suffix(payload, patterns))
-        return 0
+        return 2
     if reason == "sudo":
         detail = "`sudo` 前置は除外に一致せず、sandbox 内では権限昇格もできません"
     else:
@@ -490,22 +501,23 @@ class GateTest(unittest.TestCase):
         "sudo -u deploy git push",
         "VAR=x git push && /usr/bin/git push",
     )
+    # 照合前に剥がされない wrapper — (呼び出し, wrapper, 正規化した除外コマンド)。
     WARN = (
-        "env FOO=1 dsa foo",
-        "npx dsa foo",
-        "env -i git push",
+        ("env FOO=1 dsa foo", "env", "dsa foo"),
+        ("npx dsa foo", "npx", "dsa foo"),
+        ("env -i git push", "env", "git push"),
     )
-    # 除外に一致するが sandbox に残る形 — 1 セッションにつき種別ごと 1 回警告する。
+    # 除外に一致するが sandbox に残る形 — 毎回 block する。 (呼び出し, 理由, 正規化した除外コマンド)
     SANDBOXED = (
-        ("VAR=val git push", "assignment"),
-        ("FOO=1 BAR=2 dsa foo", "assignment"),
-        ("FOO=1 git push", "assignment"),
-        ("cd app && git push", "cd"),
-        ("pushd app && git push", "cd"),
-        ("git push && popd", "cd"),
-        ("command git push", "command"),
-        ("git -C /repo push", "git -C"),
-        ("git -c k=v push", "git -C"),
+        ("VAR=val git push", "assignment", "git push"),
+        ("FOO=1 BAR=2 dsa foo", "assignment", "dsa foo"),
+        ("FOO=1 git push", "assignment", "git push"),
+        ("cd app && git push", "cd", "git push"),
+        ("pushd app && git push", "cd", "git push"),
+        ("git push && popd", "cd", "git push"),
+        ("command git push", "command", "git push"),
+        ("git -C /repo push", "git -C", "git -C /repo push"),
+        ("git -c k=v push", "git -C", "git -c k=v push"),
     )
     PASS = (
         "git push",
@@ -584,51 +596,63 @@ class GateTest(unittest.TestCase):
             self.assertIn("excluded command", stderr, cmd)
             self.assertIn("segment 先頭", stderr, cmd)
 
-    def test_warns_without_blocking_ambiguous_invocations(self):
-        for cmd in self.WARN:
-            result, stdout, stderr = self._result(cmd, self.PATTERNS)
-            self.assertEqual(result, 0, cmd)
-            self.assertEqual(stderr, "", cmd)
-            output = json.loads(stdout)["hookSpecificOutput"]
-            self.assertEqual(output["hookEventName"], "PreToolUse", cmd)
-            self.assertEqual(output["permissionDecision"], "allow", cmd)
-            self.assertIn("sandbox 内で走ります", output["additionalContext"], cmd)
+    def test_blocks_wrapper_invocations_every_time(self):
+        for cmd, wrapper, normalized in self.WARN:
+            with self.subTest(cmd=cmd):
+                for _ in range(2):
+                    result, stdout, stderr = self._result(cmd, self.PATTERNS, "wrapper")
+                    self.assertEqual((result, stdout), (2, ""))
+                    self.assertIn(
+                        f"sandbox-exclusion-guard: `{wrapper}` 経由の excluded command "
+                        f"`{normalized}` を block しました。",
+                        stderr,
+                    )
+                    self.assertIn("sandbox 内で走ります", stderr)
+                    self.assertIn("Retry:", stderr)
+                    self.assertIn("hook 自身はファイルを変更していません。", stderr)
 
-        first = self._result("npx git push", self.PATTERNS, session_id="same")
-        second = self._result("npx dsa foo", self.PATTERNS, session_id="same")
-        self.assertNotEqual(first[1], "")
-        self.assertEqual(second, (0, "", ""))
-
-        first = self._result(
-            "npx dsa foo", self.PATTERNS, session_id="different-reason"
-        )
-        second = self._result(
-            "env -i git push",
-            self.PATTERNS,
-            session_id="different-reason",
-        )
-        self.assertNotEqual(first[1], "")
-        self.assertNotEqual(second[1], "")
-
-        first = self._result("npx git push", self.PATTERNS, session_id="one")
-        second = self._result("npx git push", self.PATTERNS, session_id="two")
-        self.assertNotEqual(first[1], "")
-        self.assertNotEqual(second[1], "")
-
-    def test_warns_that_sandboxed_forms_stay_in_the_sandbox(self):
-        for i, (cmd, reason) in enumerate(self.SANDBOXED):
+    def test_blocks_sandboxed_forms_every_time(self):
+        for cmd, reason, normalized in self.SANDBOXED:
             with self.subTest(cmd=cmd):
                 self.assertEqual(host_run(cmd, self.PATTERNS), "")
-                result, stdout, stderr = self._result(cmd, self.PATTERNS, f"s{i}")
-                self.assertEqual((result, stderr), (0, ""))
-                context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
-                self.assertIn("sandbox 内で走ります", context)
-                self.assertIn(SANDBOXED_WHY[reason], context)
-                self.assertNotIn("呼び出し全体が host 実行", context)
-        first = self._result("FOO=1 git push", self.PATTERNS, session_id="latch")
-        second = self._result("BAR=1 dsa foo", self.PATTERNS, session_id="latch")
-        self.assertNotEqual(first[1], "")
-        self.assertEqual(second, (0, "", ""))
+                for _ in range(2):
+                    result, stdout, stderr = self._result(
+                        cmd, self.PATTERNS, "sandboxed"
+                    )
+                    self.assertEqual((result, stdout), (2, ""))
+                    self.assertIn(
+                        f"sandbox-exclusion-guard: excluded command `{normalized}` を block しました。",
+                        stderr,
+                    )
+                    self.assertIn(SANDBOXED_WHY[reason], stderr)
+                    self.assertIn("sandbox 内で走ります", stderr)
+                    self.assertIn("hook 自身はファイルを変更していません。", stderr)
+
+    def test_sandboxed_block_blames_the_calling_form_before_a_failure_can(self):
+        _, _, stderr = self._result("git -C /repo worktree prune -v", self.PATTERNS)
+        for text in (
+            "`.git/config`",
+            "`.git/worktrees`",
+            "network",
+            "sandbox の制限と取り違え",
+            "Retry:",
+            "`git <サブコマンド>`",
+            "`git -C` / `-c` / `--git-dir`",
+            "単独の `cd <dir>`",
+            "EnterWorktree",
+            "Shell cwd was reset to",
+            "`cd … &&`",
+        ):
+            self.assertIn(text, stderr)
+
+    def test_the_same_sandboxed_payload_is_blocked_twice_in_one_session(self):
+        for _ in range(2):
+            result, stdout, stderr = self._result(
+                "git -C /repo push", self.PATTERNS, session_id="twice"
+            )
+            self.assertEqual((result, stdout), (2, ""))
+            self.assertIn("sandbox-exclusion-guard:", stderr)
+        self.assertEqual(os.listdir(self.state_dir.name), [])
 
     def test_retry_advice_says_cd_and_assignment_stay_sandboxed(self):
         _, _, stderr = self._result("/usr/bin/git push", self.PATTERNS)
@@ -645,26 +669,33 @@ class GateTest(unittest.TestCase):
     def test_empty_patterns_allow_everything(self):
         self.assertEqual(self._result("npx git push", []), (0, "", ""))
 
-    def test_warns_every_time_without_a_latch_key(self):
-        first = self._result("npx git push", self.PATTERNS)
-        second = self._result("npx git push", self.PATTERNS)
+    @staticmethod
+    def _generic_failure(**extra) -> dict:
+        return {
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "tool_input": {"command": "curl https://example.com"},
+            "tool_response": {"stderr": "curl: Connection timed out"},
+            **extra,
+        }
+
+    def test_failure_answer_repeats_without_a_latch_key(self):
+        first = self._emit_for(self._generic_failure())
+        second = self._emit_for(self._generic_failure())
         self.assertNotEqual(first[1], "")
         self.assertNotEqual(second[1], "")
 
     def test_transcript_path_is_a_latch_key_fallback(self):
-        first = self._result(
-            "npx git push", self.PATTERNS, transcript_path="/tmp/transcript"
-        )
-        second = self._result(
-            "npx git push", self.PATTERNS, transcript_path="/tmp/transcript"
-        )
+        payload = self._generic_failure(transcript_path="/tmp/transcript")
+        first = self._emit_for(payload)
+        second = self._emit_for(payload)
         self.assertNotEqual(first[1], "")
         self.assertEqual(second, (0, "", ""))
 
-    def test_warns_when_latch_state_cannot_be_written(self):
+    def test_failure_answer_is_emitted_when_latch_state_cannot_be_written(self):
         with mock.patch.object(os, "replace", side_effect=OSError):
-            result, stdout, stderr = self._result(
-                "npx git push", self.PATTERNS, session_id="unwritable"
+            result, stdout, stderr = self._emit_for(
+                self._generic_failure(session_id="unwritable")
             )
         self.assertEqual(result, 0)
         self.assertNotEqual(stdout, "")
@@ -951,9 +982,15 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self._emit_for(payload), (0, "", ""))
 
     def test_roster_is_appended_only_once_per_session(self):
-        first = self._result("npx git push", self.PATTERNS, session_id="once")
-        second = self._result("npx dsa foo", self.PATTERNS, session_id="once")
+        first = self._emit_for(self._generic_failure(session_id="once"))
+        indirect = {
+            **self._generic_failure(session_id="once"),
+            "tool_input": {"command": "npx git push"},
+            "tool_response": {"stderr": "fatal: Permission denied"},
+        }
+        second = self._emit_for(indirect)
         self.assertIn("`git *`", first[1])
+        self.assertIn("呼び方が原因", second[1])
         self.assertNotIn("`git *`", second[1])
 
     def test_no_op_returns_before_reading_stdin_when_unrestricted(self):
