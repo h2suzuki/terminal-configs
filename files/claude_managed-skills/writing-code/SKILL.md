@@ -24,14 +24,18 @@ when_to_use: TRIGGER when editing source code in any language (including bash, t
 ハック的な修正は 「今知っているすべてを踏まえての優雅な解」に書き換えよ。
 ただし単純で自明な修正にはこの工程を飛ばす。
 
-### Restrain temporary variables
+### Keep it simple (KISS)
 
-一時変数は値が複数回参照される時のみ作る。
-一時変数を用いない関数型プログラミングのコードを見習う。
+テストを含むすべてのコードで、次の 3 つを避ける。
+
+- **削除できる一時変数**: 一時変数は値が複数回参照される時のみ作る。一時変数を用いない関数型プログラミングのコードを見習う。
+- **不必要な抽象化**: 使い道が 1 つしか無い基底 class・interface・引数での切り替え・設定項目を作らない。2 つ目の使い道が実際に現れた時に抽象化する。
+- **無意味な関数化**: インライン展開しても不都合のない処理を関数にしない。1 か所からしか呼ばれず、名前が中身以上のことを伝えない関数は、呼び出し元に展開する。
 
 ### Comply with conventions
 
 codebase / 既知 style / spec (CLAUDE.md / SKILL.md / hook 等) に最初から従う。
+書き方 (名前の付け方・assert の書き方・helper の使い方・コメントの量) は、同じファイルと同じ directory の周辺のコードに揃える。
 post-edit hook / commit deny で後から指摘されてやり直す手戻りは token 浪費。
 convention が harmful と判断するなら silently fork せず surface する。
 
