@@ -504,6 +504,7 @@ class SandboxShadowNudgeTest(unittest.TestCase):
                 self.assertNotIn("permissionDecision", out)
                 self.assertIn("masked-probe", out["additionalContext"])
                 self.assertIn(what, out["additionalContext"])
+                self.assertIn("先頭の変数代入", out["additionalContext"])
 
     def test_p2_another_method_in_the_same_turn_is_denied(self):
         entries = [_user_prompt(), _assistant_text("確かめます")]
@@ -512,6 +513,7 @@ class SandboxShadowNudgeTest(unittest.TestCase):
         out = self._look(entries, "Bash", {"command": f'python3 -c "{code}"'})
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("確かめ直さず", out["permissionDecisionReason"])
+        self.assertIn("先頭の変数代入", out["permissionDecisionReason"])
 
     def test_p3_a_new_prompt_starts_a_new_turn(self):
         first = [_user_prompt("調べて")]
