@@ -374,8 +374,6 @@ def _tail_bytes(path: str) -> bytes:
 
 def _is_real_prompt(entry: dict) -> bool:
     """A human turn (string content, or a list holding a text block) versus a tool_result-only entry."""
-    if entry.get("isMeta"):  # harness-injected text such as a loaded skill
-        return False
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):

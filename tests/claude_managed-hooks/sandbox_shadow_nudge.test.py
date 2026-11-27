@@ -52,7 +52,6 @@ Contract (each claim maps to one test):
   P6  the turn is found however far back its prompt lies: after a long turn, a look in the next
       long turn is nudged, not denied, and a second look in that turn is still denied
   P7  without a readable transcript the turn is unknown, so looks are nudged and never denied
-  P8  text the harness injects as a user entry (isMeta, e.g. a loaded skill) does not start a turn
   X1  --codex PreToolUse: a sandboxed look at a covered file (Codex `cmd` or `command`) gets
       masked-probe as context and is never denied; a combined call is sandboxed even when it
       starts with an excluded command, and only a standalone excluded call is host-bound
@@ -557,19 +556,6 @@ class SandboxShadowNudgeTest(unittest.TestCase):
             out = json.loads(proc.stdout)["hookSpecificOutput"]
             self.assertNotIn("permissionDecision", out)
             self.assertIn("masked-probe", out["additionalContext"])
-
-    def test_p8_an_injected_skill_text_is_not_a_new_turn(self):
-        first = [_user_prompt("調べて")]
-        self._look(first, "Bash", {"command": "ls .git/config.lock"})
-        skill = {
-            "type": "user",
-            "isMeta": True,
-            "message": {
-                "content": [{"type": "text", "text": "Base directory for this skill"}]
-            },
-        }
-        out = self._look([*first, skill], "Bash", {"command": "stat .git/config.lock"})
-        self.assertEqual(out["permissionDecision"], "deny")
 
     def test_p4_host_bound_or_unrelated_calls_are_silent(self):
         for i, command in enumerate(
