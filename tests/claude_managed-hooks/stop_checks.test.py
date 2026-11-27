@@ -281,12 +281,13 @@ decision 型の陽性/陰性 (「決裁待ち」を含む open task で規則 3 
 worktree は共通 dir の config を読む、origin が無ければ cwd の `/` → `-`) の `*.md` の front matter を直接走査 (他 hook を
 import しない)。他 project の entry は出さない。`check:` 行を持ち、`when:` の値集合 (space 区切り、小文字化) が `stop` を
 含む entry のみ候補 — 部分一致では選ばない (`stopgap` は `stop` ではない)。候補のうち `keywords:` の語句 (`,` / `、` 区切り、小文字化) が
-当該 Stop の `final_text` (NFKC・小文字化) に含まれる entry だけを選び、一致語句数が最大の 1 件だけを出す (同数なら走査順の
-先頭)。一致した Stop では毎回出す — 回数の上限を設けない (上限があると同じ誤りを繰り返しても止まらなくなる)。
+当該 Stop の `final_text` (NFKC・小文字化) に含まれる entry だけを選び、一致語句数が最大の entry を出す。同数で並んだ entry は
+すべて出す — 走査順で 1 件に絞ると、関係する教訓が file 名の順で落ちる (2026-11-26 に 2 語同士で並んだ entry が落ちて実測)。
+一致した Stop では毎回出す — 回数の上限を設けない (上限があると同じ誤りを繰り返しても止まらなくなる)。
 一致が無ければ何も出さない — 無差別に全 entry を出す形は量で無視される (2026-08-27 に 12 件が毎 Stop
 出て実測)。
-出力: 選ばれた 1 件の `check:` 本文と path を additionalContext に載せ、末尾に固定文言
-「抵触するなら修正してから完了。しなければ何も書かない」を付ける。`when:` に `stop` が無い entry は出さない。
+出力: 選ばれた entry の `check:` 本文と path を ` / ` でつないだ 1 行を additionalContext に載せ、末尾に固定文言
+「抵触するなら修正してから完了。しなければ何も書かない」を 1 回付ける。`when:` に `stop` が無い entry は出さない。
 同 family の第 2 規則: 直近 user prompt (`/compact ` / `<command-name>` / `This session is being continued` などの harness 注入
 prefix で始まる prompt は除外し、code span・引用行・「」内の語も見ない — eca667e) に「無駄 / 浪費 / もったいない」があり、
 turn 内に persistence path への Write が無ければ 1 行を足す — **同一 prompt につき 1 回だけ** (K2(i))。
@@ -2302,6 +2303,18 @@ class MemoryReminderTest(StopChecksTest):
         body = warn_body(run_hook(self.fx, "証跡の調査を終えました。" + TAIL))
         self.assertIn("証跡を確認せよ", body)
         self.assertNotIn("台帳を確認せよ", body)
+        self.assertEqual(body.count(self.CLOSING), 1, body)
+
+    def test_c16_entries_tied_for_the_best_match_all_surface(self):
+        """A tie is not broken by scan order: that hid a relevant lesson behind its file name."""
+        self.fx.memory_entry("alpha", "証跡を確認せよ", keywords="調査, 証跡")
+        self.fx.memory_entry("beta", "台帳を確認せよ", keywords="調査, 台帳")
+        self.fx.memory_entry("gamma", "手順を確認せよ", keywords="調査")
+        self.fx.turn(say("報告します"))
+        body = warn_body(run_hook(self.fx, "証跡と台帳の調査を終えました。" + TAIL))
+        self.assertIn("証跡を確認せよ", body)
+        self.assertIn("台帳を確認せよ", body)
+        self.assertNotIn("手順を確認せよ", body)
         self.assertEqual(body.count(self.CLOSING), 1, body)
 
     def test_c16_entry_without_a_keyword_hit_stays_silent(self):

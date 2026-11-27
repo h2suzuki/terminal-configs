@@ -1405,15 +1405,15 @@ def _memory(payload, turn):
     project_id = _project_id(payload.get("cwd"))
     entries = [e for root in roots for e in _memory_entries(root, project_id)]
     text = unicodedata.normalize("NFKC", turn["final_text"]).lower()
-    best = None
-    for check, path, keywords in entries:
-        hits = _keyword_hits(keywords, text)
-        if hits and (best is None or hits > best[0]):
-            best = (hits, check, path)
+    scored = [(_keyword_hits(k, text), check, path) for check, path, k in entries]
+    top = max((hits for hits, _check, _path in scored), default=0)
+    # every entry tied for the best match: scan order must not pick the lesson
+    best = [f"{check} ({path})" for hits, check, path in scored if top and hits == top]
     if best:
         lines.append(
-            f"memory-reminder: {best[1]} ({best[2]})"
-            " 抵触するなら修正してから完了。しなければ何も書かない"
+            "memory-reminder: "
+            + " / ".join(best)
+            + " 抵触するなら修正してから完了。しなければ何も書かない"
         )
     waste = _waste_line(turn)
     if waste:
