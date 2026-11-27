@@ -9,7 +9,7 @@
 - `/var/tmp` は大容量・mmap 用の一時領域などで必要な場合の選択肢であり、キャッシュすべての必須配置先ではない。正常な既存キャッシュを理由なく変更しない。容量と権限を確認し、不要な依存関係・キャッシュ・runtime は終了後に削除する。
 - 保存先の変更は、許可された作業領域を選ぶために行う。プロセス実行・ネットワーク・MCP の拒否を迂回する手段にしない。
 
-以下の例は、リポジトリ内で作業用変数を設定した同じシェル内から実行する。既存のセッション作業ディレクトリがある場合はその配下を使う。セッション ID の環境変数がなければ、実際の ID を確認して指定する。空文字や PID で代用しない。
+以下の例は、リポジトリ内で作業用変数を設定した同じシェル内から実行する (Playwright CLI の節だけは、その節に書いた形で 1 行ずつ実行する)。既存のセッション作業ディレクトリがある場合はその配下を使う。セッション ID の環境変数がなければ、実際の ID を確認して指定する。空文字や PID で代用しない。
 
 ```bash
 browser_scope="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:?session ID is required}}"
@@ -65,40 +65,34 @@ agent-browser --session "$browser_session" close
 
 ## Playwright CLI
 
+Claude Code では `playwright-cli` を sandbox の除外コマンドにしてあり、ホストで動く。sandbox 内では Chrome 自身の sandbox が起動時に止まるためである。ホストへ出るのは、1 回の Bash 呼び出しが除外コマンドだけでできているときに限る。`playwright-cli` は 1 回の呼び出しに 1 つだけ、裸名で先頭に書く。`cd`・先頭の変数代入・`export`・パイプ・リダイレクト・`trap`・`$$` を付けると sandbox 内で走り、hook が拒否する。ブラウザーはホストで呼び出しをまたいで残るので、操作は 1 行ずつ別の呼び出しで実行する。シェル変数は次の呼び出しに残らないため、`-s=` にはセッション ID の先頭 8 文字など、他の作業と重ならない名前を毎回そのまま書く。
+
+Codex では除外していない。Codex の sandbox 内で Chrome が起動するかは未確認なので、起動しなければ止まった操作と出力をそのまま報告する。
+
+snapshot などの自動保存先 `.playwright-cli/` は、呼び出しの作業ディレクトリにできる。先に上の `browser_work_dir` を作り、Claude Code では単独の `cd <browser_work_dir の絶対パス>` の呼び出しで作業ディレクトリを移してから実行する。Codex では作業ディレクトリの指定 (`workdir`) を使う。終わったら、同じく単独の `cd` でリポジトリへ戻る。
+
 ```bash
 playwright-cli --version
 playwright-cli --help
 ```
 
-Google の検索欄が combobox 1個であることを snapshot で確認した場合の例。送信せず、入力値まで確認する。別の画面では locator を実際の対象に合わせる。
+Google の検索欄が combobox 1個であることを snapshot で確認した場合の例。送信せず、入力値まで確認する。別の画面では locator を実際の対象に合わせ、`fe-1a2b3c4d` は自分のセッション名に置き換える。各行を別の呼び出しで実行する。
 
 ```bash
-set -e
-browser_artifacts="$browser_work_dir/playwright-cli"
-mkdir -p "$browser_artifacts"
-browser_session="fe-test-$$"
-trap 'playwright-cli -s="$browser_session" close' EXIT
-playwright-cli -s="$browser_session" open https://www.google.com/ --browser=chrome
-playwright-cli -s="$browser_session" snapshot
-playwright-cli -s="$browser_session" generate-locator "getByRole('combobox')"
-playwright-cli -s="$browser_session" fill "getByRole('combobox')" 'browser verification'
-playwright-cli -s="$browser_session" eval 'el => el.value' "getByRole('combobox')"
-playwright-cli -s="$browser_session" screenshot --filename="$browser_artifacts/page.png"
+playwright-cli -s=fe-1a2b3c4d open https://www.google.com/ --browser=chrome
+playwright-cli -s=fe-1a2b3c4d snapshot
+playwright-cli -s=fe-1a2b3c4d generate-locator "getByRole('combobox')"
+playwright-cli -s=fe-1a2b3c4d fill "getByRole('combobox')" 'browser verification'
+playwright-cli -s=fe-1a2b3c4d eval 'el => el.value' "getByRole('combobox')"
+playwright-cli -s=fe-1a2b3c4d screenshot --filename=page.png
+playwright-cli -s=fe-1a2b3c4d close
 ```
 
-`eval` の結果が入力値と一致することを確認する。保存するテストへ期待結果を追加し、Playwright Test で実行する。CLI が生成する snapshot などは作業ディレクトリの `.playwright-cli/` にも保存されるので、書き込み可能な場所から実行する。
+`eval` の結果が入力値と一致することを確認する。保存するテストへ期待結果を追加し、Playwright Test で実行する。
 
-ホーム配下のキャッシュ作成で失敗する場合は、上の `open` の前に次を加え、継続検証の作業ディレクトリに分離する。ブラウザー終了後に専用キャッシュも削除する。`set -e` により保存先の作成に失敗したら、その時点で停止する。
+終わったら必ず `close` する。画面を出さないブラウザーも、1 時間使われないで自動で閉じるまでは残る。画面を出したものは自動では閉じない。`close-all` は同じ作業ディレクトリの全セッションを閉じる。`kill-all` は他の作業のブラウザーまで止めるので使わない (hook が拒否する)。
 
-```bash
-browser_cache="$browser_work_dir/$browser_session-runtime"
-mkdir -p "$browser_cache"
-export XDG_CACHE_HOME="$browser_cache/cache"
-```
-
-終了時は先の `trap` でセッションを閉じる。終了を確認してから、自分で作った `browser_cache` の実パスだけを対象に、環境が許可する削除方法で片付ける。成果物や他のセッションの作業領域は削除しない。
-
-同じセッションのすべてのコマンドで同じキャッシュ指定を使う。別シェルでは変数が失われる場合がある。`Browser ... is not open` が出たらキャッシュ指定・作業場所・プロセス寿命を確認し、セッションをまたげない環境では同じシェル実行にまとめる。出力を解析して操作を決める場合も、利用可能なら同じ実行セッションを維持する。
+ホストで動くため、sandbox の読み取り禁止 (`~/.ssh` など) はこのコマンドには効かない。`upload`・`run-code`・`state-load` に作業と関係ないファイルを渡さず、`attach --cdp=chrome` や `--profile` で普段使いの Chrome のプロファイルにつながない。作業ディレクトリの `.playwright/cli.config.json` は自動で読み込まれ、その `initPage` などはホストで実行される。内容を確かめていないリポジトリでは、実行前にこのファイルの有無と中身を見る。
 
 root で Chrome の sandbox エラーになった場合は、共通セットアップが root の `~/.playwright/cli.config.json` に `browser.launchOptions.chromiumSandbox: false` を配置しているか確認する。これはブラウザー側の設定であり、エージェントの sandbox 権限を変更するものではない。一般ユーザーへ一律に適用しない。
 

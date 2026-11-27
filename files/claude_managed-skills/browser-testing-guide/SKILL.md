@@ -3,6 +3,8 @@ name: browser-testing-guide
 description: Choose browser verification tools for frontend work in Claude Code and Codex. Use for checking page appearance and interactions, reproducing browser bugs, planning browser tests, or investigating frontend performance and memory. Excludes unit tests and tasks without browser verification.
 ---
 
+<!-- skill-lint: allow — Codex と共有する Skill のため、frontmatter を name と description に限る -->
+
 # Browser Testing Guide
 
 画面の観察、繰り返す検証、テスト作成の調査、性能の原因調査を分け、目的に必要な道具だけを使う。Svelte / React などのフレームワークによらず適用する。ユーザーが指定した道具と既存のテスト環境を優先する。
@@ -22,7 +24,7 @@ description: Choose browser verification tools for frontend work in Claude Code 
 
 選んだ道具の実行前に [実行形式と sandbox 内の手順](references/commands.md) の該当節を読む。agent-browser は `--session`、Playwright CLI は `-s=` で自分のセッションを指定し、Playwright Test はアプリのローカル依存関係で実行する。Chrome DevTools は MCP ツールを呼び出す。
 
-CLI のブラウザープロセスがシェル実行をまたげない環境では、起動・操作・検証・終了を同じシェル実行内にまとめる。保存先は既存の一時ファイル運用に従う。継続検証の作業物は `drafts/` のセッション／スレッド別ディレクトリにまとめ、必要な作業用キャッシュもそこで分離する。キャッシュという名前だけで `/var/tmp` を必須にせず、内容・サイズ・寿命・書き込み権限で選ぶ。`/tmp` 直下には散らさない。必要な保存先やプロセス実行、MCP 呼び出しを拒否された場合は、その制約と未検証の範囲を報告する。
+CLI のブラウザープロセスがシェル実行をまたげない環境では、起動・操作・検証・終了を同じシェル実行内にまとめる。Claude Code の Playwright CLI はホストで動き、呼び出しをまたいでブラウザーが残るので、1 回の呼び出しに 1 コマンドで実行する。保存先は既存の一時ファイル運用に従う。継続検証の作業物は `drafts/` のセッション／スレッド別ディレクトリにまとめ、必要な作業用キャッシュもそこで分離する。キャッシュという名前だけで `/var/tmp` を必須にせず、内容・サイズ・寿命・書き込み権限で選ぶ。`/tmp` 直下には散らさない。必要な保存先やプロセス実行、MCP 呼び出しを拒否された場合は、その制約と未検証の範囲を報告する。
 
 ## Process
 

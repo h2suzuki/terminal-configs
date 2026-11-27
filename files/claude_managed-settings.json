@@ -44,6 +44,7 @@
       "node *codex-companion.mjs*",
       "codex_broker_reap*",
       "agent-browser *",
+      "playwright-cli *",
       "claude --bg *",
       "claude agents *",
       "agent_coord *"

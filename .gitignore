@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 drafts/
 .codegraph/
+.playwright-cli/
 last-session-handoff.md
