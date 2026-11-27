@@ -1,9 +1,8 @@
 ---
 name: browser-testing-guide
 description: Choose browser verification tools for frontend work in Claude Code and Codex. Use for checking page appearance and interactions, reproducing browser bugs, planning browser tests, or investigating frontend performance and memory. Excludes unit tests and tasks without browser verification.
+when_to_use: TRIGGER when checking how a page looks or behaves, reproducing a browser bug, planning or writing browser tests, investigating frontend performance or memory, or about to run agent-browser, playwright-cli, Playwright Test or Chrome DevTools MCP. SKIP for unit tests and tasks that need no browser.
 ---
-
-<!-- skill-lint: allow — Codex と共有する Skill のため、frontmatter を name と description に限る -->
 
 # Browser Testing Guide
 
