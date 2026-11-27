@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse(Bash) hook for unsafe or sandbox-bound command patterns.
 Rules: kill-by-port, unbounded loops, non-interactive autosquash, voicevox without
-loopback, and indirect sandbox excluded-command invocations.
+loopback, playwright-cli kill-all, and indirect sandbox excluded-command invocations.
 Exit 0 allows or fails open (including unreadable input/settings); exit 2 denies."""
 
 from functools import partial
@@ -114,6 +114,7 @@ LOOP_REASON = "期待時間の 3 倍の timeout か試行回数上限を入れ�
 AUTOSQUASH_REASON = "`GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash` にする"
 LOOPBACK_REASON = "`--loopback` を引数の早い位置に付ける"
 NO_VERIFY_REASON = "git の hook を飛ばさない。hook が止めた原因を直し、`--no-verify` / `-n` なしで実行する"
+PLAYWRIGHT_KILL_REASON = "host で他の session のブラウザーまで止まる。自分のセッションは `playwright-cli -s=<名前> close` で閉じる"
 SANDBOX_REASON = (
     "除外 command は裸名で command の先頭に置く (先頭一致で sandbox を外れる)"
 )
@@ -177,12 +178,23 @@ def no_verify_probe(tokens: list[str], _program: str, target: str | None) -> boo
 NO_VERIFY_HIT = partial(sandbox_violation, heads=frozenset(), probe=no_verify_probe)
 
 
+def playwright_kill_probe(tokens: list[str], _program: str, target: str | None) -> bool:
+    words = tokens[tokens.index(target, 1) :] if target else tokens
+    return os.path.basename(words[0]) == "playwright-cli" and "kill-all" in words[1:]
+
+
+PLAYWRIGHT_KILL_HIT = partial(
+    sandbox_violation, heads=frozenset(), probe=playwright_kill_probe
+)
+
+
 RULES = (
     ("kill-by-port", KILL_HIT, KILL_REASON),
     ("unbounded-loop", LOOP_HIT, LOOP_REASON),
     ("noninteractive-autosquash", AUTOSQUASH_HIT, AUTOSQUASH_REASON),
     ("voicevox-loopback", VOICEVOX_HIT, LOOPBACK_REASON),
     ("git-no-verify", NO_VERIFY_HIT, NO_VERIFY_REASON),
+    ("playwright-kill-all", PLAYWRIGHT_KILL_HIT, PLAYWRIGHT_KILL_REASON),
     ("sandbox-invocation", sandbox_violation, SANDBOX_REASON),
 )
 
