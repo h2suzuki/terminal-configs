@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Acceptance tests for the per-session emit cap in memory_surface.py, written by the ordering side first.
+"""Acceptance tests for memory_surface.py: repeated surfacing, lexical rescue, when routes, Codex and prompt shapes.
 
-Contract (each claim maps to one test):
-  C1  SESSION_EMIT_CAP = 2: once an entry has two kind='emit' rows in the session, _surface_core skips it
-      even after THROTTLE_SECONDS has passed, and the next-best pick surfaces instead
-  C2  the cap is per session: another session_id starts from zero for the same entry
-  C3  kind='mismatch' rows do not count toward the cap
-  C4  when every pick is capped, _surface_core returns [] and records nothing
+Contract for repeated surfacing (each claim maps to one test):
+  R1  the best entry surfaces on every matching prompt of a session, however soon and however often:
+      no time window and no per-session count holds a lesson back once it has been shown
+  R2  kind='mismatch' rows never hold back an emit
 """
 
 from __future__ import annotations
@@ -88,7 +86,7 @@ INJECTED_PROMPTS = {
 }
 
 
-class CapTest(unittest.TestCase):
+class RepeatSurfaceTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.patches = [
@@ -115,20 +113,16 @@ class CapTest(unittest.TestCase):
         out = ms._surface_core(self.con, "text", session, PROJECT, now, 1, None)
         return [path for path, _reminder, _score in out]
 
-    def test_c1_third_surface_in_a_session_rotates_to_the_next_pick(self) -> None:
-        step = ms.THROTTLE_SECONDS + 100
-        self.assertEqual(self.surface("s1", 1000), ["/m/a.md"])
-        self.assertEqual(self.surface("s1", 1000 + step), ["/m/a.md"])
-        self.assertEqual(self.surface("s1", 1000 + 2 * step), ["/m/b.md"])
+    def test_r1_the_best_entry_surfaces_on_every_matching_prompt(self) -> None:
+        """A lesson shown a minute ago is still the lesson for this prompt, so it is shown again."""
+        for i in range(5):
+            self.assertEqual(self.surface("s1", 1000 + 30 * i), ["/m/a.md"], i)
+        rows = self.con.execute(
+            "SELECT COUNT(*) FROM inject_log WHERE file_path = '/m/a.md'"
+        ).fetchone()[0]
+        self.assertEqual(rows, 5)
 
-    def test_c2_cap_is_per_session(self) -> None:
-        step = ms.THROTTLE_SECONDS + 100
-        for i in range(2):
-            self.surface("s1", 1000 + i * step)
-        self.assertEqual(self.surface("s1", 1000 + 2 * step), ["/m/b.md"])
-        self.assertEqual(self.surface("s2", 1000 + 3 * step), ["/m/a.md"])
-
-    def test_c3_mismatch_rows_do_not_count(self) -> None:
+    def test_r2_mismatch_rows_never_hold_back_an_emit(self) -> None:
         for i in range(3):
             ms._record_inject(
                 self.con,
@@ -141,16 +135,7 @@ class CapTest(unittest.TestCase):
                 "x",
                 "mismatch",
             )
-        self.assertEqual(self.surface("s1", 10_000), ["/m/a.md"])
-
-    def test_c4_all_capped_returns_nothing_and_records_nothing(self) -> None:
-        step = ms.THROTTLE_SECONDS + 100
-        for i in range(4):
-            self.surface("s1", 1000 + i * step)
-        before = self.con.execute("SELECT COUNT(*) FROM inject_log").fetchone()[0]
-        self.assertEqual(self.surface("s1", 1000 + 4 * step), [])
-        after = self.con.execute("SELECT COUNT(*) FROM inject_log").fetchone()[0]
-        self.assertEqual(before, after)
+        self.assertEqual(self.surface("s1", 100 + 1), ["/m/a.md"])
 
     def test_read_only_index_still_surfaces_reminder(self) -> None:
         # The ledger may be readable to a hook even when its telemetry table

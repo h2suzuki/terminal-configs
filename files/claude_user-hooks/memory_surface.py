@@ -7,8 +7,8 @@ Modes:
 - (no argv) — UserPromptSubmit handler. Hybrid score = weighted fusion of
   FTS5 BM25 and dense cosine (static embeddings served from a local SQLite
   vocab table; stdlib-only at query time). Top-1 (plus a 2nd only if it
-  clears a strong bar), confidence floor + per-session throttle (15 min
-  same-entry suppression). Falls back to BM25-only floors when the embed
+  clears a strong bar) behind a confidence floor, on every matching prompt
+  (no throttle or per-session cap). Falls back to BM25-only floors when the embed
   model DB is absent. Entries are model-scoped: only entries whose models:
   tags include the running model surface (untagged = opus-4.8); would-be
   picks for other models are logged as kind='mismatch' for tag-propagation
@@ -36,7 +36,7 @@ Modes:
   /memory-routing (no model filter, no throttle, no inject_log rows).
   Prints `score<TAB>models<TAB>path<TAB>reminder` per hit.
 - `--codex` — Codex UserPromptSubmit adapter. Uses the same index, project
-  scope, model tags, score floors and throttle; returns additionalContext only.
+  scope, model tags and score floors; returns additionalContext only.
   Empty/error results are silent and never block the prompt.
 - `--codex-stop` — Codex Stop adapter for an assistant claim that a file cannot
   be written. Reads the specific Stop-routed lesson from the shared clone and
@@ -103,8 +103,8 @@ def _state_path(filename: str) -> str:
 
 
 DB_PATH = _state_path("memory_index.sqlite3")
-THROTTLE_SECONDS = 900  # 15 min per (file_path, session_id)
-SESSION_EMIT_CAP = 2
+# one mismatch stats row per (file_path, session_id) per 15 min
+MISMATCH_LOG_SECONDS = 900
 # top-1 を surface する floor (負が深いほど良 match、 ~0 は弱 noise)
 BM25_SURFACE_FLOOR = -2.0
 # 2 件目は強候補 (bm25 <= これ) の時だけ追加。 大抵は top-1 のみ
@@ -157,7 +157,7 @@ _VITERBI_UNK_SCORE = -20.0  # below any real token score; spm uses min_score - 1
 _SQL_VAR_CHUNK = 500
 
 # --- L4: concern / correction / pixel injector (UserPromptSubmit) ---
-# Raises (not enforces) illuminate-not-reassure / memory-routing / pixel-diff via tight prompt phrases (precision>recall — noisy L4 is net-negative; per-channel throttle).
+# Raises (not enforces) illuminate-not-reassure / memory-routing / pixel-diff via tight prompt phrases (precision>recall — noisy L4 is net-negative).
 # 間違 INTENTIONALLY excluded: fires on generic "X is wrong" (code bugs / rule-authoring prose), not assistant-correction — dominant FP.
 _L4_CONCERN_KEY = "<L4-concern>"
 _L4_CORRECTION_KEY = "<L4-correction>"
@@ -772,39 +772,19 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b, strict=True))  # both unit-norm
 
 
-def _throttle_check(
-    con: sqlite3.Connection,
-    file_path: str,
-    session_id: str,
-    now: float,
-    kind: str = "emit",
+def _mismatch_logged(
+    con: sqlite3.Connection, file_path: str, session_id: str, now: float
 ) -> bool:
-    """True iff this entry was logged under `kind` in the same session within THROTTLE_SECONDS.
-
-    Kept per kind: a mismatch row records that the model filter muted an entry,
-    not that anything was shown, so counting it against emits hides the entry for
-    15 minutes exactly when a fresh tag should make it appear.
-    """
+    """True iff a mismatch stats row for this entry exists in the session within MISMATCH_LOG_SECONDS; never hides an emit."""
     row = con.execute(
         "SELECT MAX(ts) FROM inject_log "
         "WHERE file_path = ? AND coalesce(session_id, '') = coalesce(?, '') "
-        "AND coalesce(kind, 'emit') = ?",
-        (file_path, session_id, kind),
+        "AND kind = 'mismatch'",
+        (file_path, session_id),
     ).fetchone()
     if not row or row[0] is None:
         return False
-    return (now - row[0]) < THROTTLE_SECONDS
-
-
-def _session_emits(con: sqlite3.Connection, file_path: str, session_id: str) -> int:
-    row = con.execute(
-        "SELECT COUNT(*) FROM inject_log "
-        "WHERE file_path = ? "
-        "AND coalesce(session_id, '') = coalesce(?, '') "
-        "AND coalesce(kind, 'emit') = 'emit'",
-        (file_path, session_id),
-    ).fetchone()
-    return int(row[0]) if row else 0
+    return (now - row[0]) < MISMATCH_LOG_SECONDS
 
 
 def _record_inject(
@@ -963,7 +943,7 @@ def _surface_core(
     model: str | None = None,
     when: str = WHEN_DEFAULT,
 ) -> list[tuple[str, str, float]]:
-    """Hybrid-retrieve → when-route filter → model-filter → floor-gate → throttle-dedup → record up to max_emit picks; shared by _memory_surface (UPS) and surface_for_text (Stop). Recording an inject row is what makes the per-(file,session) throttle suppress a repeat — incl. an entry already surfaced this turn at UPS — within THROTTLE_SECONDS. Would-be picks whose tags exclude model are logged kind='mismatch' (tag-propagation stats), then selection reruns on the matching subset so a muted top-1 can't shadow a valid lower candidate."""
+    """Hybrid-retrieve → when-route filter → model-filter → floor-gate → record up to max_emit picks; shared by _memory_surface (UPS) and surface_for_text (SubagentStop). An entry shown earlier in the session is shown again whenever it matches. Would-be picks whose tags exclude model are logged kind='mismatch' (tag-propagation stats), then selection reruns on the matching subset so a muted top-1 can't shadow a valid lower candidate."""
     query = _build_query(query_text)
     if query is None:
         return []
@@ -990,7 +970,7 @@ def _surface_core(
                 picks = _bm25_picks(rows_ok)
             picks = [p for p in picks if ok(p[0])]
             for file_path, _reminder, score in mismatches:
-                if _throttle_check(con, file_path, session_id, now, "mismatch"):
+                if _mismatch_logged(con, file_path, session_id, now):
                     continue
                 _record_inject(
                     con,
@@ -1003,18 +983,11 @@ def _surface_core(
                     model,
                     "mismatch",
                 )
-    out: list[tuple[str, str, float]] = []
-    for file_path, reminder, score in picks:
-        if len(out) >= max_emit:
-            break
-        if _throttle_check(con, file_path, session_id, now):
-            continue
-        if _session_emits(con, file_path, session_id) >= SESSION_EMIT_CAP:
-            continue
+    out = picks[:max_emit]
+    for file_path, _reminder, score in out:
         _record_inject(
             con, file_path, project_id, session_id, now, score, query_text, model
         )
-        out.append((file_path, reminder, score))
     return out
 
 
@@ -1026,7 +999,7 @@ def surface_for_text(
     model: str | None = None,
     when: str = WHEN_DEFAULT,
 ) -> list[tuple[str, str, float]]:
-    """Importable retrieval for non-UPS callers (e.g. the Stop hook): up to max_emit throttle-deduped (file_path, reminder, score) picks, [] when the DB is unavailable so the caller fails open. `model` accepts a raw id (normalized here); None surfaces unfiltered."""
+    """Importable retrieval for non-UPS callers (e.g. SubagentStop): up to max_emit (file_path, reminder, score) picks, [] when the DB is unavailable so the caller fails open. `model` accepts a raw id (normalized here); None surfaces unfiltered."""
     if not query_text or not query_text.strip():
         return []
     con = _connect()
@@ -1048,7 +1021,7 @@ def surface_for_text(
 
 
 def _memory_surface(payload: dict, model: str | None = None) -> str | None:
-    # UserPromptSubmit: top hybrid match(es) for the prompt, session-throttled.
+    # UserPromptSubmit: top hybrid match(es) for the prompt, on every matching prompt.
     prompt = payload.get("prompt") or ""
     if not isinstance(prompt, str) or not prompt.strip():
         return None
@@ -1193,7 +1166,7 @@ def _fuse(bm_score: float | None, cos: float) -> float:
 
 
 def _concern_inject(payload: dict, model: str | None = None) -> str | None:
-    # Raise the three prompt-triggered channels (concern/correction/pixel); throttled per channel sentinel.
+    # Raise the three prompt-triggered channels (concern/correction/pixel) on every matching prompt.
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
@@ -1213,19 +1186,13 @@ def _concern_inject(payload: dict, model: str | None = None) -> str | None:
     except Exception:
         con = None
     if con is None:
-        return (
-            None  # DB unavailable → drop (match _memory_surface; no unthrottled spam)
-        )
+        return None  # DB unavailable → drop (match _memory_surface)
     try:
         session_id = payload.get("session_id") or ""
         now = time.time()
-        out = []
-        for key, reminder in hits:
-            if _throttle_check(con, key, session_id, now):
-                continue
+        for key, _reminder in hits:
             _record_inject(con, key, None, session_id, now, 0.0, prompt, model)
-            out.append(reminder)
-        return "\n".join(out) if out else None
+        return "\n".join(reminder for _key, reminder in hits)
     finally:
         con.close()
 
@@ -1935,7 +1902,7 @@ class HybridEncoderTest(unittest.TestCase):
 
 
 class SurfaceCoreTest(unittest.TestCase):
-    """_surface_core / surface_for_text throttle + max_emit. Run: python3 -m unittest memory_surface"""
+    """_surface_core / surface_for_text repeat + max_emit. Run: python3 -m unittest memory_surface"""
 
     @staticmethod
     def _tmp_db():
@@ -1959,20 +1926,20 @@ class SurfaceCoreTest(unittest.TestCase):
                 now = 1_000_000.0
                 first = _surface_core(con, "deploy repo 放置", "s1", "proj", now, 2)
                 self.assertEqual([p[0] for p in first], ["/m/a.md", "/m/b.md"])
-                # same session within THROTTLE_SECONDS -> both deduped
-                self.assertEqual(
-                    _surface_core(con, "deploy repo 放置", "s1", "proj", now + 60, 2),
-                    [],
+                # the same session a minute later gets both again: nothing is held back
+                again = _surface_core(
+                    con, "deploy repo 放置", "s1", "proj", now + 60, 2
                 )
-                # max_emit caps; a fresh session is not throttled
+                self.assertEqual(again, first)
+                # max_emit caps the picks per call
                 self.assertEqual(
                     len(_surface_core(con, "deploy repo 放置", "s2", "proj", now, 1)), 1
                 )
             finally:
                 con.close()
 
-    def test_a_mismatch_row_does_not_throttle_a_later_emit(self):
-        """mute の記録は inject ではない — 同じ 15 分の抑止を食うと tag 追記直後の確認が空振りする。"""
+    def test_a_mismatch_row_does_not_hold_back_a_later_emit(self):
+        """mute の記録は inject ではない — 表示を止めると tag 追記直後の確認が空振りする。"""
         from unittest import mock
 
         db = self._tmp_db()
@@ -2283,7 +2250,7 @@ class ModelTagTest(unittest.TestCase):
 
 
 class PixelL4InjectTest(unittest.TestCase):
-    """_concern_inject pixel channel: fire / throttle / no-fire. Run: python3 -m unittest memory_surface"""
+    """_concern_inject pixel channel: fire / repeat / no-fire. Run: python3 -m unittest memory_surface"""
 
     @staticmethod
     def _tmp_db():
@@ -2330,14 +2297,15 @@ class PixelL4InjectTest(unittest.TestCase):
                     _concern_inject({"prompt": prompt, "session_id": "s1"}), prompt
                 )
 
-    def test_throttled_same_session_and_sentinel_logged(self):
+    def test_repeats_in_the_same_session_and_sentinel_logged(self):
+        """同じ懸念を同じ session で繰り返したら毎回出す — 抑止すると繰り返しの指摘ほど届かない。"""
         from unittest import mock
 
         mod = sys.modules[__name__]
         with mock.patch.object(mod, "DB_PATH", self._tmp_db()):
             payload = {"prompt": "見た目がずれています", "session_id": "s1"}
             self.assertIsNotNone(_concern_inject(payload))
-            self.assertIsNone(_concern_inject(payload))  # same-session throttle
+            self.assertIsNotNone(_concern_inject(payload))
             con = _connect()
             assert con is not None
             try:
@@ -2346,7 +2314,7 @@ class PixelL4InjectTest(unittest.TestCase):
                 ).fetchall()
             finally:
                 con.close()
-            self.assertEqual(rows, [(_L4_PIXEL_KEY, "s1")])  # sentinel key 記録
+            self.assertEqual(rows, [(_L4_PIXEL_KEY, "s1")] * 2)  # sentinel key 記録
 
     def test_channels_are_independent(self):
         from unittest import mock
@@ -2358,7 +2326,7 @@ class PixelL4InjectTest(unittest.TestCase):
             assert out is not None
             self.assertNotIn("concern-detected", out)
             self.assertNotIn("correction-detected", out)
-            # pixel throttle 後も concern channel は独立に発火する
+            # pixel 発火後も concern channel は独立に発火する
             out2 = _concern_inject({"prompt": "この変更、心配です", "session_id": "s1"})
             assert out2 is not None
             self.assertIn("concern-detected", out2)
