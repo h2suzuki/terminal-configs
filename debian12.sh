@@ -112,7 +112,7 @@ merge_dir()
     while IFS= read -r -d '' item; do
         relative="${item#"$TOP_DIR/files/$source_dir/"}"
         copy "$source_dir/$relative" "$target_dir/$relative"
-    done < <(find "$TOP_DIR/files/$source_dir" -type f ! -path '*/__pycache__/*' -print0)
+    done < <(find "$TOP_DIR/files/$source_dir" -type f ! -path '*/__pycache__/*' ! -path '*/.ruff_cache/*' -print0)
 }
 
 
