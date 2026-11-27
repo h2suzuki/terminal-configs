@@ -92,7 +92,7 @@ playwright-cli -s=fe-1a2b3c4d close
 
 終わったら必ず `close` する。画面を出さないブラウザーも、1 時間使われないで自動で閉じるまでは残る。画面を出したものは自動では閉じない。`kill-all` はこのユーザーの全ブラウザーを止め、`close-all` は `.playwright/` を持つ親ディレクトリが無いと他の作業のセッションもまとめて閉じるので、どちらも使わない (hook が拒否する)。
 
-ホストで動くため、sandbox の読み取り禁止 (`~/.ssh` など) はこのコマンドには効かない。`upload`・`run-code`・`state-load` に作業と関係ないファイルを渡さず、`attach --cdp=chrome` や `--profile` で普段使いの Chrome のプロファイルにつながない。作業ディレクトリの `.playwright/cli.config.json` は自動で読み込まれ、その `initPage` などはホストで実行される。内容を確かめていないリポジトリでは、実行前にこのファイルの有無と中身を見る。
+ホストで動くため、sandbox のファイルの制限 (`~/.ssh` などの読み取り禁止と書き込み先の制限) と通信の proxy は、このコマンドには効かない。`upload`・`run-code`・`state-load` に作業と関係ないファイルを渡さず、`attach --cdp=chrome` や `--profile` で普段使いの Chrome のプロファイルにつながない。作業ディレクトリの `.playwright/cli.config.json` は自動で読み込まれ、その `initPage` などはホストで実行される。内容を確かめていないリポジトリでは、実行前にこのファイルの有無と中身を見る。
 
 root で Chrome の sandbox エラーになった場合は、共通セットアップが root の `~/.playwright/cli.config.json` に `browser.launchOptions.chromiumSandbox: false` を配置しているか確認する。これはブラウザー側の設定であり、エージェントの sandbox 権限を変更するものではない。一般ユーザーへ一律に適用しない。
 
