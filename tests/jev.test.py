@@ -22,11 +22,18 @@ import warnings
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import httpx2
-from mcp import Client
-from mcp.client.stdio import StdioServerParameters
-
 ROOT = Path(__file__).resolve().parents[1]
+# jev runs only under the interpreter its shebang names, so its test runs there too
+JEV_PYTHON = (
+    (ROOT / "files/jev").read_text(encoding="utf-8").split("\n", 1)[0][2:].split()[0]
+)
+if sys.executable != JEV_PYTHON:
+    os.execv(JEV_PYTHON, [JEV_PYTHON, __file__, *sys.argv[1:]])
+
+import httpx2  # noqa: E402 - importable only after the re-exec above
+from mcp import Client  # noqa: E402
+from mcp.client.stdio import StdioServerParameters  # noqa: E402
+
 loader = importlib.machinery.SourceFileLoader("jev", str(ROOT / "files/jev"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 jev = importlib.util.module_from_spec(spec)
