@@ -27,9 +27,10 @@ Contract (each claim maps to one test):
   C9  git hook bypass: `--no-verify` on `git commit` / `push` / `merge` / `rebase` / `am` / `cherry-pick` /
       `revert` / `pull`, and `-n` (alone or inside a short-option cluster) on `git commit`, are denied under
       the rule name "git-no-verify"; `-n` on other subcommands and the words outside a git command are allowed
-  C10 `playwright-cli kill-all` (with options before it, a path prefix or a wrapper) is denied under the rule
-      name "playwright-kill-all": on the host it kills every session's browser daemons; `close` / `close-all`
-      and the word as an argument of another command are allowed
+  C10 `playwright-cli kill-all` / `close-all` (with options before it, a path prefix or a wrapper) is denied
+      under the rule name "playwright-all-sessions": on the host kill-all kills every session's browser
+      daemons, and close-all closes every session outside a `.playwright/` workspace; `close` and the words
+      as an argument of another command are allowed
 """
 
 from __future__ import annotations
@@ -237,21 +238,21 @@ class GateTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.allow(command)
 
-    def test_c10_playwright_kill_all(self) -> None:
-        """C10: outside the sandbox, kill-all reaches the daemons of every other session."""
+    def test_c10_playwright_all_sessions(self) -> None:
+        """C10: outside the sandbox, kill-all and close-all reach the browsers of other sessions."""
         for command in (
             "playwright-cli kill-all",
             "playwright-cli -s=fe-test kill-all",
             "/usr/local/bin/playwright-cli kill-all",
             "timeout 30 playwright-cli kill-all",
+            "playwright-cli close-all",
         ):
             with self.subTest(command=command):
-                self.deny(command, "playwright-kill-all")
+                self.deny(command, "playwright-all-sessions")
         for command in (
             "playwright-cli -s=fe-test close",
-            "playwright-cli close-all",
             "grep -n kill-all notes.md",
-            "playwright-cli -s=fe-test eval 'kill-all'",
+            "playwright-cli -s=fe-test eval 'close-all'",
         ):
             with self.subTest(command=command):
                 self.allow(command)
