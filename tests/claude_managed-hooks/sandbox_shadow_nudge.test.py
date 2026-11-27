@@ -49,6 +49,10 @@ Contract (each claim maps to one test):
       operand of an excluded command (docker exec into another container) is silent
   P5  with a cwd in the payload, a config.lock outside it (a scratch repo, a non-HOME variable
       prefix) is silent, since the sandbox masks only repos under cwd; one under cwd still fires
+  P6  the turn is found however far back its prompt lies: after a long turn, a look in the next
+      long turn is nudged, not denied, and a second look in that turn is still denied
+  P7  without a readable transcript the turn is unknown, so looks are nudged and never denied
+  P8  text the harness injects as a user entry (isMeta, e.g. a loaded skill) does not start a turn
   X1  --codex PreToolUse: a sandboxed look at a covered file (Codex `cmd` or `command`) gets
       masked-probe as context and is never denied; a combined call is sandboxed even when it
       starts with an excluded command, and only a standalone excluded call is host-bound
@@ -523,6 +527,49 @@ class SandboxShadowNudgeTest(unittest.TestCase):
         )
         self.assertNotIn("permissionDecision", out)
         self.assertIn("masked-probe", out["additionalContext"])
+
+    def test_p6_a_prompt_far_back_still_marks_the_turn(self):
+        bulk = {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "content": "x" * 400_000}]},
+        }
+        first = [_user_prompt("調べて"), bulk]
+        self._look(first, "Bash", {"command": "ls .git/config.lock"})
+        second = [*first, _user_prompt("次へ"), bulk]
+        out = self._look(second, "Bash", {"command": "stat .git/config.lock"})
+        self.assertNotIn("permissionDecision", out)
+        self.assertIn("masked-probe", out["additionalContext"])
+        again = self._look(second, "Bash", {"command": "ls -la .git/config.lock"})
+        self.assertEqual(again["permissionDecision"], "deny")
+
+    def test_p7_an_unknown_turn_is_never_denied(self):
+        for command in ("ls .git/config.lock", "stat .git/config.lock"):
+            proc = run_hook(
+                {
+                    "session_id": "p7",
+                    "transcript_path": os.path.join(self.tmp.name, "absent.jsonl"),
+                    "tool_name": "Bash",
+                    "tool_input": {"command": command},
+                },
+                self._env(),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = json.loads(proc.stdout)["hookSpecificOutput"]
+            self.assertNotIn("permissionDecision", out)
+            self.assertIn("masked-probe", out["additionalContext"])
+
+    def test_p8_an_injected_skill_text_is_not_a_new_turn(self):
+        first = [_user_prompt("調べて")]
+        self._look(first, "Bash", {"command": "ls .git/config.lock"})
+        skill = {
+            "type": "user",
+            "isMeta": True,
+            "message": {
+                "content": [{"type": "text", "text": "Base directory for this skill"}]
+            },
+        }
+        out = self._look([*first, skill], "Bash", {"command": "stat .git/config.lock"})
+        self.assertEqual(out["permissionDecision"], "deny")
 
     def test_p4_host_bound_or_unrelated_calls_are_silent(self):
         for i, command in enumerate(

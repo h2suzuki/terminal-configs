@@ -309,25 +309,40 @@ def _probe_target(payload: dict) -> str | None:
     )
 
 
-def _turn_key(payload: dict) -> str:
-    """Identity of the current turn: the last real prompt line of the transcript."""
+def _turn_key(payload: dict) -> str | None:
+    """Identity of the current turn: the last real prompt line, however far back; None when unknown."""
     path = payload.get("transcript_path")
+    if not isinstance(path, str):
+        return None
     try:
-        lines = _tail_bytes(path).splitlines() if isinstance(path, str) else []
+        for line in _lines_backward(path):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if (
+                isinstance(entry, dict)
+                and entry.get("type") == "user"
+                and _is_real_prompt(entry)
+            ):
+                return hashlib.sha256(line).hexdigest()
     except OSError:
-        lines = []
-    for line in reversed(lines):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if (
-            isinstance(entry, dict)
-            and entry.get("type") == "user"
-            and _is_real_prompt(entry)
-        ):
-            return hashlib.sha256(line).hexdigest()
-    return "no-transcript"
+        return None
+    return None
+
+
+def _lines_backward(path: str):
+    """Lines from the end of the file toward its start, read one window at a time."""
+    with open(path, "rb") as f:
+        end = f.seek(0, os.SEEK_END)
+        rest = b""
+        while end:
+            start = max(0, end - TAIL_BYTES)
+            f.seek(start)
+            lines = (f.read(end - start) + rest).split(b"\n")
+            rest = lines.pop(0) if start else b""  # may be the tail of an earlier line
+            yield from reversed(lines)
+            end = start
 
 
 @dataclass(frozen=True)
@@ -359,6 +374,8 @@ def _tail_bytes(path: str) -> bytes:
 
 def _is_real_prompt(entry: dict) -> bool:
     """A human turn (string content, or a list holding a text block) versus a tool_result-only entry."""
+    if entry.get("isMeta"):  # harness-injected text such as a loaded skill
+        return False
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):
@@ -470,18 +487,21 @@ def _pre_tool_use(payload: dict) -> int:
                     messages.append(rule.message)
 
     if target := _probe_target(payload):
-        turn = "masked-probe-turn:" + _turn_key(payload)
-        if _already_nudged(session_id, turn):
-            out = {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": PROBE_DENY,
+        turn = _turn_key(payload)
+        # an unknown turn cannot prove a repeat, so it is never denied
+        if turn is not None:
+            turn = "masked-probe-turn:" + turn
+            if _already_nudged(session_id, turn):
+                out = {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": PROBE_DENY,
+                    }
                 }
-            }
-            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
-            return 0
-        keys.append(turn)
+                sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+                return 0
+            keys.append(turn)
         messages.append(PROBE_MSG.format(what=target))
 
     if messages:
