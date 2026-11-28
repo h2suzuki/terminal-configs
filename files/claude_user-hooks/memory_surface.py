@@ -8,7 +8,7 @@ Modes:
   FTS5 BM25 and dense cosine (static embeddings served from a local SQLite
   vocab table; stdlib-only at query time). Top-1 (plus a 2nd only if it
   clears a strong bar) behind a confidence floor, on every matching prompt
-  (no throttle; at most SESSION_EMIT_CAP emits per entry per session). Falls back to BM25-only floors when the embed
+  (no throttle or per-session cap). Falls back to BM25-only floors when the embed
   model DB is absent. Entries are model-scoped: only entries whose models:
   tags include the running model surface (untagged = opus-4.8); would-be
   picks for other models are logged as kind='mismatch' for tag-propagation
@@ -105,7 +105,6 @@ def _state_path(filename: str) -> str:
 DB_PATH = _state_path("memory_index.sqlite3")
 # one mismatch stats row per (file_path, session_id) per 15 min
 MISMATCH_LOG_SECONDS = 900
-SESSION_EMIT_CAP = 2
 # top-1 を surface する floor (負が深いほど良 match、 ~0 は弱 noise)
 BM25_SURFACE_FLOOR = -2.0
 # 2 件目は強候補 (bm25 <= これ) の時だけ追加。 大抵は top-1 のみ
@@ -788,17 +787,6 @@ def _mismatch_logged(
     return (now - row[0]) < MISMATCH_LOG_SECONDS
 
 
-def _session_emits(con: sqlite3.Connection, file_path: str, session_id: str) -> int:
-    row = con.execute(
-        "SELECT COUNT(*) FROM inject_log "
-        "WHERE file_path = ? "
-        "AND coalesce(session_id, '') = coalesce(?, '') "
-        "AND coalesce(kind, 'emit') = 'emit'",
-        (file_path, session_id),
-    ).fetchone()
-    return int(row[0]) if row else 0
-
-
 def _record_inject(
     con: sqlite3.Connection,
     file_path: str,
@@ -955,7 +943,7 @@ def _surface_core(
     model: str | None = None,
     when: str = WHEN_DEFAULT,
 ) -> list[tuple[str, str, float]]:
-    """Hybrid-retrieve → when-route filter → model-filter → floor-gate → record up to max_emit picks; shared by _memory_surface (UPS) and surface_for_text (SubagentStop). An entry shown earlier in the session is shown again whenever it matches, until it has SESSION_EMIT_CAP emits in the session. Would-be picks whose tags exclude model are logged kind='mismatch' (tag-propagation stats), then selection reruns on the matching subset so a muted top-1 can't shadow a valid lower candidate."""
+    """Hybrid-retrieve → when-route filter → model-filter → floor-gate → record up to max_emit picks; shared by _memory_surface (UPS) and surface_for_text (SubagentStop). An entry shown earlier in the session is shown again whenever it matches. Would-be picks whose tags exclude model are logged kind='mismatch' (tag-propagation stats), then selection reruns on the matching subset so a muted top-1 can't shadow a valid lower candidate."""
     query = _build_query(query_text)
     if query is None:
         return []
@@ -995,16 +983,11 @@ def _surface_core(
                     model,
                     "mismatch",
                 )
-    out: list[tuple[str, str, float]] = []
-    for file_path, reminder, score in picks:
-        if len(out) >= max_emit:
-            break
-        if _session_emits(con, file_path, session_id) >= SESSION_EMIT_CAP:
-            continue
+    out = picks[:max_emit]
+    for file_path, _reminder, score in out:
         _record_inject(
             con, file_path, project_id, session_id, now, score, query_text, model
         )
-        out.append((file_path, reminder, score))
     return out
 
 
@@ -1038,7 +1021,7 @@ def surface_for_text(
 
 
 def _memory_surface(payload: dict, model: str | None = None) -> str | None:
-    # UserPromptSubmit: top hybrid match(es) for the prompt, up to SESSION_EMIT_CAP times per entry per session.
+    # UserPromptSubmit: top hybrid match(es) for the prompt, on every matching prompt.
     prompt = payload.get("prompt") or ""
     if not isinstance(prompt, str) or not prompt.strip():
         return None
