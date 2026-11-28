@@ -433,12 +433,11 @@ class HygieneTest(unittest.TestCase):
         peer = stage / "etc/codex/skills/peer/SKILL.md"
         peer.parent.mkdir(parents=True)
         peer.write_text("peer")
-        retired = []
-        for client, name in (("claude-code", "browser-verification"),):
-            old = stage / f"etc/{client}/skills/{name}/SKILL.md"
+        retired = stage / "etc/claude-code/skills/browser-verification"
+        for name in ("SKILL.md", "references/commands.md"):
+            old = retired / name
             old.parent.mkdir(parents=True, exist_ok=True)
             old.write_text("old managed skill")
-            retired.append(old)
         browser = stage / "etc/claude-code/skills/browser-testing-guide/SKILL.md"
         browser.parent.mkdir(parents=True)
         browser.write_text("new browser guide")
@@ -492,7 +491,8 @@ class HygieneTest(unittest.TestCase):
         )
         self.assertEqual(settings["permissions"], {"allow": ["existing"]})
         self.assertEqual(peer.read_text(), "peer")
-        self.assertTrue(all(not old.exists() for old in retired))
+        # The second run must not bring back the retired skill's empty directory.
+        self.assertFalse(retired.exists())
         self.assertEqual(browser.read_text(), "new browser guide")
         for client in ("codex", "claude-code"):
             self.assertEqual(

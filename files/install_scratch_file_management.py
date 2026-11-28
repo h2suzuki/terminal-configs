@@ -30,13 +30,17 @@ def link_user_skill(home):
 
 
 def install(source, root):
-    def destination(name):
+    def checked(name):
         path = root / name.lstrip("/")
         # Never follow a peer's symlink while installing machine-wide files.
         if path.is_symlink() or any(
             p.is_symlink() for p in path.parents if p != root.parent
         ):
             raise ValueError(f"Refusing symlink destination: {path}")
+        return path
+
+    def destination(name):
+        path = checked(name)
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -65,8 +69,14 @@ def install(source, root):
     # Base installers merge the renamed browser skill before running this installer.
     browser = root / "etc/claude-code/skills/browser-testing-guide/SKILL.md"
     if browser.is_file():
-        old = destination("/etc/claude-code/skills/browser-verification/SKILL.md")
-        old.unlink(missing_ok=True)
+        old = checked(
+            "/etc/claude-code/skills/browser-verification/references/commands.md"
+        )
+        for path in (old, old.parent.parent / "SKILL.md"):
+            path.unlink(missing_ok=True)
+        for path in (old.parent, old.parent.parent):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
     copy(
         "claude_managed-skills/temp-file-discipline/SKILL.md",
         "/etc/claude-code/skills/temp-file-discipline/SKILL.md",
