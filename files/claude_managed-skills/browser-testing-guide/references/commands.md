@@ -9,7 +9,7 @@
 - `/var/tmp` は大容量・mmap 用の一時領域などで必要な場合の選択肢であり、キャッシュすべての必須配置先ではない。正常な既存キャッシュを理由なく変更しない。容量と権限を確認し、不要な依存関係・キャッシュ・runtime は終了後に削除する。
 - 保存先の変更は、許可された作業領域を選ぶために行う。プロセス実行・ネットワーク・MCP の拒否を迂回する手段にしない。
 
-以下の例は、リポジトリ内で作業用変数を設定した同じシェル内から実行する (Playwright CLI の節だけは、その節に書いた形で 1 行ずつ実行する)。既存のセッション作業ディレクトリがある場合はその配下を使う。セッション ID の環境変数がなければ、実際の ID を確認して指定する。空文字や PID で代用しない。
+以下の例は、リポジトリ内で作業用変数を設定した同じシェル内から実行する。既存のセッション作業ディレクトリがある場合はその配下を使う。セッション ID の環境変数がなければ、実際の ID を確認して指定する。空文字や PID で代用しない。
 
 ```bash
 browser_scope="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:?session ID is required}}"
@@ -65,34 +65,58 @@ agent-browser --session "$browser_session" close
 
 ## Playwright CLI
 
-Claude Code では `playwright-cli` を sandbox の除外コマンドにしてあり、ホストで動く。sandbox 内では Chrome 自身の sandbox が起動時に止まるためである。ホストへ出るのは、1 回の Bash 呼び出しが除外コマンドだけでできているときに限る。`playwright-cli` は 1 回の呼び出しに 1 つだけ、裸名で先頭に書く。`cd`・先頭の変数代入・`export`・パイプ・リダイレクト・`trap`・`$$` を付けると sandbox 内で走り、hook が拒否する。ブラウザーはホストで呼び出しをまたいで残るので、操作は 1 行ずつ別の呼び出しで実行する。シェル変数は次の呼び出しに残らないため、`-s=` にはセッション ID の先頭 8 文字など、他の作業と重ならない名前を毎回そのまま書く。
+`playwright-cli` は sandbox の中で動かす (Claude Code の除外コマンドにしない)。sandbox の中では素の呼び出しが次のように止まるので、この Skill の `scripts/playwright_sandbox.py` を通して呼ぶ。スクリプトは、その原因があるときだけ手当てして `playwright-cli` を呼ぶ。
 
-Codex では除外していない。Codex の sandbox 内で Chrome が起動するかは未確認なので、起動しなければ止まった操作と出力をそのまま報告する。
+| 素の呼び出しで出るもの | 原因 | スクリプトの手当て |
+|---|---|---|
+| `ENOENT: no such file or directory, mkdir '…/.cache/ms-playwright/daemon/…'` | ホームのキャッシュに書けない | `XDG_CACHE_HOME` を `$TMPDIR/playwright-cli-cache` にする |
+| Chrome が SUID 補助プログラムの FATAL で止まる | sandbox の中では root のファイルが別の uid に見え、補助プログラムが使えない | `open`・`attach` に、Chrome 自身の sandbox を切る設定を渡す |
+| 外のサイトで `net::ERR_INVALID_AUTH_CREDENTIALS` | Chrome が sandbox の proxy にログインできない | proxy の変数のログインを、0600 の一時設定で渡す (ブラウザーの起動後に削除) |
 
-snapshot などの自動保存先 `.playwright-cli/` は、呼び出しの作業ディレクトリにできる。先に上の `browser_work_dir` を作り、Claude Code では単独の `cd <browser_work_dir の絶対パス>` の呼び出しで作業ディレクトリを移してから実行する。Codex では作業ディレクトリの指定 (`workdir`) を使う。終わったら、同じく単独の `cd` でリポジトリへ戻る。
+Codex の sandbox の中で、この手当てで動くかは確かめていない。止まったら、止まった操作と出力をそのまま報告する。
+
+`--version` と `--help` は素の `playwright-cli` でも動く。ブラウザーは、起動した Bash 呼び出しが終わると一緒に終わる。操作を 1 回の呼び出しにまとめるか、起動した呼び出しを `--hold` で保持する。どちらも、snapshot などの自動保存先 `.playwright-cli/` が散らないように、先に上の `browser_work_dir` を作り、Claude Code では単独の `cd <browser_work_dir の絶対パス>` の呼び出しで作業ディレクトリを移してから実行する。Codex では作業ディレクトリの指定 (`workdir`) を使う。保持したセッションを操作する呼び出しも、同じ作業ディレクトリから実行する。終わったら、単独の `cd` でリポジトリへ戻る。
 
 ```bash
 playwright-cli --version
 playwright-cli --help
 ```
 
-Google の検索欄が combobox 1個であることを snapshot で確認した場合の例。送信せず、入力値まで確認する。別の画面では locator を実際の対象に合わせ、`fe-1a2b3c4d` は自分のセッション名に置き換える。各行を別の呼び出しで実行する。
+入力欄が 1 個のページで、snapshot で確かめた textbox に入力し、入力値まで確認する例。別の画面では URL と locator を実際の対象に合わせ、`fe-1a2b3c4d` は自分のセッション名に置き換える。1 回の呼び出しで実行する。
 
 ```bash
-playwright-cli -s=fe-1a2b3c4d open https://www.google.com/ --browser=chrome
-playwright-cli -s=fe-1a2b3c4d snapshot
-playwright-cli -s=fe-1a2b3c4d generate-locator "getByRole('combobox')"
-playwright-cli -s=fe-1a2b3c4d fill "getByRole('combobox')" 'browser verification'
-playwright-cli -s=fe-1a2b3c4d eval 'el => el.value' "getByRole('combobox')"
-playwright-cli -s=fe-1a2b3c4d screenshot --filename=page.png
-playwright-cli -s=fe-1a2b3c4d close
+set -e
+pw=/etc/claude-code/skills/browser-testing-guide/scripts/playwright_sandbox.py
+trap '"$pw" -s=fe-1a2b3c4d close' EXIT
+"$pw" -s=fe-1a2b3c4d open 'data:text/html,<title>pw</title><label>q <input id=q></label>' --browser=chrome
+"$pw" -s=fe-1a2b3c4d snapshot
+"$pw" -s=fe-1a2b3c4d generate-locator "getByRole('textbox', { name: 'q' })"
+"$pw" -s=fe-1a2b3c4d fill "getByRole('textbox', { name: 'q' })" 'browser verification'
+"$pw" -s=fe-1a2b3c4d eval 'el => el.value' "getByRole('textbox', { name: 'q' })"
+"$pw" -s=fe-1a2b3c4d screenshot --filename=page.png
 ```
 
 `eval` の結果が入力値と一致することを確認する。保存するテストへ期待結果を追加し、Playwright Test で実行する。
 
-終わったら必ず `close` する。画面を出さないブラウザーも、1 時間使われないで自動で閉じるまでは残る。画面を出したものは自動では閉じない。`kill-all` はこのユーザーの全ブラウザーを止め、`close-all` は `.playwright/` を持つ親ディレクトリが無いと他の作業のセッションもまとめて閉じるので、どちらも使わない (hook が拒否する)。
+snapshot を読んでから次の操作を決めるときは、呼び出しをまたぐ。Claude Code では、ブラウザーを開く呼び出しを `run_in_background` で実行し、`--hold` でセッションが閉じるまで保持する。開発サーバーは同じ呼び出しの中で起動する。別の呼び出しで起動したサーバーには、sandbox の呼び出しごとにネットワークが分かれるのでつながらない。次の例の `python3 -m http.server` は、実際の開発サーバーの起動コマンドに置き換える。
 
-ホストで動くため、sandbox のファイルの制限 (`~/.ssh` などの読み取り禁止と書き込み先の制限) と通信の proxy は、このコマンドには効かない。`upload`・`run-code`・`state-load` に作業と関係ないファイルを渡さず、`attach --cdp=chrome` や `--profile` で普段使いの Chrome のプロファイルにつながない。作業ディレクトリの `.playwright/cli.config.json` は自動で読み込まれ、その `initPage` などはホストで実行される。内容を確かめていないリポジトリでは、実行前にこのファイルの有無と中身を見る。
+```bash
+python3 -m http.server 8000 --bind 127.0.0.1 & exec /etc/claude-code/skills/browser-testing-guide/scripts/playwright_sandbox.py --hold -s=fe-1a2b3c4d open --browser=chrome
+```
+
+操作は、1 行ずつ別の呼び出しで実行する。`close` すると、保持していた呼び出しも終わる。
+
+```bash
+/etc/claude-code/skills/browser-testing-guide/scripts/playwright_sandbox.py -s=fe-1a2b3c4d goto http://127.0.0.1:8000/
+/etc/claude-code/skills/browser-testing-guide/scripts/playwright_sandbox.py -s=fe-1a2b3c4d snapshot
+/etc/claude-code/skills/browser-testing-guide/scripts/playwright_sandbox.py -s=fe-1a2b3c4d close
+```
+
+ブラウザーの通信は、保持している呼び出しの sandbox を通る。そこで許されていない外のサイトは、操作する呼び出しの側で許しても `net::ERR_TUNNEL_CONNECTION_FAILED` になる。auto mode では、外のサイトを保持する呼び出しの `allowed_domains` に書く。
+
+終わったら必ず `close` する。開いている間は、セッションの記録 (`$TMPDIR/playwright-cli-cache` の中) に proxy のログインが残り、`close` で消える。保持した呼び出しを `close` せずに止めた場合 (TaskStop など) は記録が残るので、続けて同じ `-s=` で `close` を実行する (`is not open` と出ても記録は消える)。`kill-all` と `close-all` は他の作業のブラウザーやセッションまで止めるので使わない (スクリプトと hook が拒否する)。
+
+sandbox の中では Chrome 自身の sandbox を切るので、ページの脆弱性を突かれたときに守るのは外側の sandbox だけになる。作業に関係のない外のサイトは開かない。
 
 root で Chrome の sandbox エラーになった場合は、共通セットアップが root の `~/.playwright/cli.config.json` に `browser.launchOptions.chromiumSandbox: false` を配置しているか確認する。これはブラウザー側の設定であり、エージェントの sandbox 権限を変更するものではない。一般ユーザーへ一律に適用しない。
 

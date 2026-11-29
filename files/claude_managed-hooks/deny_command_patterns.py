@@ -114,7 +114,7 @@ LOOP_REASON = "期待時間の 3 倍の timeout か試行回数上限を入れ�
 AUTOSQUASH_REASON = "`GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash` にする"
 LOOPBACK_REASON = "`--loopback` を引数の早い位置に付ける"
 NO_VERIFY_REASON = "git の hook を飛ばさない。hook が止めた原因を直し、`--no-verify` / `-n` なしで実行する"
-PLAYWRIGHT_ALL_REASON = "host で他の session のブラウザーまで止まる・閉じる。自分のセッションは `playwright-cli -s=<名前> close` で閉じる"
+PLAYWRIGHT_ALL_REASON = "他の session のブラウザーやセッションまで止まる・閉じる。自分のセッションは `-s=<名前> close` で閉じる"
 SANDBOX_REASON = (
     "除外 command は裸名で command の先頭に置く (先頭一致で sandbox を外れる)"
 )
