@@ -98,7 +98,7 @@ trap '"$pw" -s=fe-1a2b3c4d close' EXIT
 
 `eval` の結果が入力値と一致することを確認する。保存するテストへ期待結果を追加し、Playwright Test で実行する。
 
-snapshot を読んでから次の操作を決めるときは、呼び出しをまたぐ。Claude Code では、ブラウザーを開く呼び出しを `run_in_background` で実行し、`--hold` でセッションが閉じるまで保持する。開発サーバーは同じ呼び出しの中で起動する。別の呼び出しで起動したサーバーには、sandbox の呼び出しごとにネットワークが分かれるのでつながらない。次の例の `python3 -m http.server` は、実際の開発サーバーの起動コマンドに置き換える。
+snapshot を読んでから次の操作を決めるときは、呼び出しをまたぐ。Claude Code では、ブラウザーを開く呼び出しを `run_in_background` で実行し、`--hold` でセッションが閉じるまで保持する。開発サーバーは同じ呼び出しの中で起動する。別の呼び出しで起動したサーバーには、sandbox の呼び出しごとにネットワークが分かれるのでつながらない。次の例の `python3 -m http.server` は、実際の開発サーバーの起動コマンドに置き換える。このとき hook が「sandbox の中のサーバーは外のブラウザーから届かない」と助言するが、ブラウザーも同じ呼び出しの中にあるので当てはまらない。
 
 ```bash
 python3 -m http.server 8000 --bind 127.0.0.1 & exec /etc/claude-code/skills/browser-testing-guide/scripts/playwright_sandbox.py --hold -s=fe-1a2b3c4d open --browser=chrome
