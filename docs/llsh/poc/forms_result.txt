@@ -1,0 +1,36 @@
+HOST    | git config -f ~/.ssh/gitcfg --get a.b
+        HOST [lsh] host で実行: git×1 
+HOST    | git -C sub config -f ~/.ssh/gitcfg --get a.b
+        HOST [lsh] host で実行: git×1 
+HOST    | cd sub && git config -f ~/.ssh/gitcfg --get a.b
+        HOST [lsh] host で実行: git×1 
+HOST    | FOO=1 git config -f ~/.ssh/gitcfg --get a.b
+        HOST [lsh] host で実行: git×1 
+HOST    | git config -f ~/.ssh/gitcfg --get a.b | head -1
+        HOST [lsh] host で実行: git×1 
+HOST    | x=$(git config -f ~/.ssh/gitcfg --get a.b); echo "got:$x"
+        got:HOST [lsh] host で実行: git×1 
+HOST    | (cd sub; git config -f ~/.ssh/gitcfg --get a.b)
+        HOST [lsh] host で実行: git×1 
+HOST    | python3 -c 'import subprocess,os;subprocess.run(["git","config","-f",os.path.expanduser("~/.ssh/gitcfg"),"--get","a.b"])'
+        HOST [lsh] host で実行: git×1 
+HOST    | command git config -f ~/.ssh/gitcfg --get a.b
+        HOST [lsh] host で実行: git×1 
+HOST    | "git" config -f ~/.ssh/gitcfg --get a.b
+        HOST [lsh] host で実行: git×1 
+HOST    | git config -f ~/.ssh/gitcfg --get a.b; echo done
+        HOST done [lsh] host で実行: git×1 
+HOST    | if true; then git config -f ~/.ssh/gitcfg --get a.b; fi
+        HOST [lsh] host で実行: git×1 
+HOST    | git config -f ~/.ssh/gitcfg --get a.b > /tmp/o 2>&1; cat /tmp/o
+        HOST [lsh] host で実行: git×1 
+HOST    | echo a.b | xargs git config -f ~/.ssh/gitcfg --get
+        HOST [lsh] host で実行: git×1 
+SANDBOX | /usr/bin/git config -f ~/.ssh/gitcfg --get a.b
+        warning: unable to access '/var/tmp/lshome/.ssh/gitcfg': Permission denied [lsh] /var/tmp/lshome/.ssh/gitcfg: credential 保護で sandbox からは�
+SANDBOX | env -u LSH_SOCK git config -f ~/.ssh/gitcfg --get a.b
+        [lsh] git: broker が見つからない（LSH_SOCK が消えている）。この呼び出しは host で実行できない 
+SANDBOX | cat ~/.ssh/id_test
+        cat: /var/tmp/lshome/.ssh/id_test: Permission denied [lsh] /var/tmp/lshome/.ssh/id_test: credential 保護で sandbox からは読めない（仕様�
+SANDBOX | touch /etc/x
+        touch: cannot touch '/etc/x': Permission denied [lsh] /etc/x: sandbox の書込許可外（読込は可）。書込許可: /var/tmp/lshome/repo, /tmp�

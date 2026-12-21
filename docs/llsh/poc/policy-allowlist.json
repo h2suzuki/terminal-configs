@@ -1,0 +1,42 @@
+{
+ "bash": "/usr/local/bin/bash",
+ "writable": [
+  "{cwd}",
+  "/tmp"
+ ],
+ "rw_devices": [
+  "/dev",
+  "/proc"
+ ],
+ "credentials_from": "/etc/claude-code/managed-settings.json",
+ "credentials": [],
+ "repo_roots": [
+  "{cwd}"
+ ],
+ "deploy_targets": [
+  "/etc/claude-code",
+  "/usr/local/bin",
+  "/etc/codex"
+ ],
+ "host_programs": [
+  "git",
+  "gh"
+ ],
+ "read_roots": [
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/etc",
+  "/opt",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/var/lib",
+  "{home}/.gitconfig",
+  "{home}/.config/other",
+  "{home}/.claude/settings.json",
+  "{home}/notes.txt"
+ ]
+}
