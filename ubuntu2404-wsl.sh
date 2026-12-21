@@ -402,6 +402,10 @@ if [ "$(markdown-reader --version 2>/dev/null)" != "markdown-reader ${MDR_VER}" 
 fi
 
 
+# Node.js 26+ official binaries link libatomic.so.1 dynamically (nodejs/node#60790)
+run apt install -y --no-install-recommends libatomic1
+
+
 
 # Per-user settings
 copy nodejs_clean_installer         /usr/local/bin/nodejs_clean_installer
