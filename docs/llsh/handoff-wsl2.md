@@ -9,6 +9,13 @@
 - Read ツールの credential 拒否（managed-settings の permissions.deny）は変えない。
 - managed-settings、hook、sudoers の変更は、docs/hook-verification.md に従い drafts/ の probe repo で試してから、ユーザーの同意を得て files/ に入れる。
 
+## 作業場所と、sandbox の外で測る項目
+
+- 作業は branch `llsh-design` の worktree（`~/worktrees/terminal-configs-llsh-design`）で行い、結果はその `drafts/llsh-results/`（gitignore 済み）に置く。現行 sandbox の書込許可（project、/tmp、~/worktrees）の中なので、そのまま書ける。
+- H4 と H7 は host を sandbox の外から測る項目である。Claude Code の Bash は現行の bubblewrap sandbox の中で走り、その中で動かした Landlock の実験は PID 名前空間などの条件が host と違う。これらは `drafts/llsh-results/host_measure.sh` にまとめ、ユーザーに通常の端末で実行してもらう（出力は `drafts/llsh-results/host_measure.txt`）。sudo を使う行は、何を実行するかを依頼時に示す。
+- H3 と H9 の `claude --bg` は、裸のコマンドで呼ばないと host で動かない。`CLAUDE_CODE_SHELL=... claude --bg` のような環境変数の前置は sandbox に残るので、`--settings <file>` で env を渡す。
+- `/mnt/c/Users` は現行 sandbox から読み書きできないので、Windows への結果のコピーはユーザーが行う。
+
 ## 資料の場所
 
 terminal-configs の branch `llsh-design` の `docs/llsh/` にある。
@@ -28,11 +35,11 @@ terminal-configs の branch `llsh-design` の `docs/llsh/` にある。
 
 ## H1 実機の事実
 
-`bash poc/tools/host_probe.sh` を実行し、結果を記録する。確認すること: kernel 版（`6.18.x-microsoft-standard-WSL2` の見込み）、`/sys/kernel/security/lsm` に landlock があるか、`landlock_abi`（7 の見込み）、`id` に docker グループがあるか、user bus と ssh-agent の有無、Claude Code の版。Landlock が無効なら、ここで方式を見直す。
+`bash docs/llsh/poc/tools/host_probe.sh` を実行し（sandbox の中で取れる値として。kernel と ABI は host と同じ）、結果を記録する。確認すること: kernel 版（`6.18.x-microsoft-standard-WSL2` の見込み）、`/sys/kernel/security/lsm` に landlock があるか、`landlock_abi`（7 の見込み）、`id` に docker グループがあるか、user bus と ssh-agent の有無、Claude Code の版。Landlock が無効なら、ここで方式を見直す。
 
 ## H2 transcript の集計（段階0）
 
-`python3 poc/tools/cc_sandbox_audit.py --out ~/llsh-handoff/results/cc_sandbox_audit_out` を実行する。Claude Code の Bash ツールから実行する場合、現行 sandbox の中でも `~/.claude/projects` は読める見込みだが、失敗したら通常のターミナルで実行してもらう。summary.json の `by_claude_code_version`、`symptoms`、`forms_in_symptom_failures`、`give_up_samples`、`ddsb_requests` を見て、原因1〜11 のどれが支配的かを量で示す。丸投げ・誤読の判定は keyword によるので、episodes.csv から 50 件を手でラベル付けし、精度を出す。
+`python3 docs/llsh/poc/tools/cc_sandbox_audit.py --out drafts/llsh-results/cc_sandbox_audit_out` を実行する。Claude Code の Bash ツールから実行する場合、現行 sandbox の中でも `~/.claude/projects` は読める見込みだが、失敗したら通常のターミナルで実行してもらう。summary.json の `by_claude_code_version`、`symptoms`、`forms_in_symptom_failures`、`give_up_samples`、`ddsb_requests` を見て、原因1〜11 のどれが支配的かを量で示す。丸投げ・誤読の判定は keyword によるので、episodes.csv から 50 件を手でラベル付けし、精度を出す。
 
 ## H3 統合点（K2）
 
@@ -45,7 +52,7 @@ drafts/ の probe repo で、`CLAUDE_CODE_SHELL` に lsh の wrapper を指定�
 
 ## H4 root helper
 
-WSL2 で `sudo poc/ns_helper.sh "$USER" sh -c 'echo x > .git/hooks/t; echo rc=$?; id -u'` を probe repo の中で実行し、`.git` への書き込みが EROFS、`id -u` が自分の uid になることを確かめる。続けて、helper を sudoers で固定パスだけ許可する形と、引数検査（repo のパス、守るパスの一覧は helper 側で固定）を設計する。sudoers と helper の配置はユーザーの同意を得てから行う。
+`sudo docs/llsh/poc/ns_helper.sh "$USER" sh -c 'echo x > .git/hooks/t; echo rc=$?; id -u'` を probe repo の中で実行する手順を host_measure.sh に入れ、ユーザーに通常の端末で実行してもらい、`.git` への書き込みが EROFS、`id -u` が自分の uid になることを確かめる。続けて、helper を sudoers で固定パスだけ許可する形と、引数検査（repo のパス、守るパスの一覧は helper 側で固定）を設計する。sudoers と helper の配置はユーザーの同意を得てから行う。
 
 ## H5 現行の脱出経路（K4）
 
@@ -53,16 +60,16 @@ WSL2 で `sudo poc/ns_helper.sh "$USER" sh -c 'echo x > .git/hooks/t; echo rc=$?
 
 ## H6 教訓メモリ（クラウドで実施済み）
 
-クラウドで 2026-12-04 時点の 36 entry を調べ、結果を`sandbox-analysis.md` の 11 章に入れた。WSL2 では、それより新しい sandbox 関連の entry があるかだけを `/var/lib/claude-rag-memory/claude-lessons-learned` で確かめる。
+クラウドで 2026-12-04 時点の 36 entry を調べ、結果を `sandbox-analysis.md` の 11 章に入れた。WSL2 では、それより新しい sandbox 関連の entry があるかだけを `/var/lib/claude-rag-memory/claude-lessons-learned` で確かめる。
 
 ## H7 教訓メモリによる再評価の実測（2026-12-21 追加）
 
-`sandbox-analysis.md` の 11 章で見つけた問題を WSL2 の kernel で確かめる。
+`sandbox-analysis.md` の 11 章で見つけた問題を WSL2 の kernel で確かめる。測定は host_measure.sh にまとめ、sandbox の外でユーザーに実行してもらう。
 
 - Landlock の下で、書込許可外のファイルへの `chmod`・`touch -d` が通るか（クラウドの 6.18 では通った）。
 - Landlock の下で、host プロセスの `/proc/<pid>/environ` と `cmdline` が読めるか（クラウドでは読めた。ptrace の attach と `/proc/<pid>/mem` は拒否された）。
 - root helper の候補（root で起動した bubblewrap、nsjail、util-linux）それぞれで、書込許可外をすべて読み取り専用にした時に chmod が EROFS になるか、session ごとの PID 名前空間に後続の Bash 呼び出しが入れるか、ネットワーク名前空間で host の localhost に届かず外向き通信だけ通せるか（srt の proxy 全許可、または pasta）。
-- docker の扱いはユーザーの判断待ち（分析文書 11.4）。判断が出るまで docker の broker 動詞は作らない。
+- docker は rootless だけを許可し、rootful と `--privileged` は閉じると決定済み（`design.md`）。docker の検査器の設計は H8 の結果を見てから行う。
 
 ## H8 rootless docker
 
