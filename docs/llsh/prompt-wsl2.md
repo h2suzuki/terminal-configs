@@ -20,10 +20,9 @@ git worktree add ~/worktrees/terminal-configs-llsh-design llsh-design
 
 - mytask で ledger を作り、H1〜H9 を登録してから着手する。
 - 調査は読み取りと測定だけにする。managed settings、`/etc`、sudoers、terminal-configs の `files/` は変更しない。
-- sudo が要る測定（H4 の root helper、H7 の名前空間）は、実行するコマンドを示して私の許可を得てから行う。
-- Claude Code の挙動の測定（H3・H9）は、terminal-configs の `drafts/` に probe 用の git repo を作り、そこで `claude --bg` を使う。手順は `docs/hook-verification.md` に従う。
+- Claude Code の挙動の測定（H3・H9）は、worktree の `drafts/` に probe 用の git repo を作り、そこで `claude --bg` を使う。手順は `docs/hook-verification.md` に従う。
 - 現行の sandbox の中で失敗したら、sandbox-host-recovery skill の手順で呼び方を確かめてから結論する。「sandbox のせい」と書く前に、試した呼び出しと結果を 1 件ずつ並べる。
-- H4 と H7 は host を sandbox の外から測る項目なので、`drafts/llsh-results/host_measure.sh` にまとめ、何を実行するかを示して私に通常の端末での実行を頼む。それ以外の項目は自分で実行する。
+- H4（root helper）と H7（名前空間と Landlock の再測定）は host を sandbox の外から測る項目なので、`drafts/llsh-results/host_measure.sh` にまとめ、sudo を使う行を含めて何を実行するかを示し、私に通常の端末での実行を頼む。それ以外の項目は自分で実行する。
 - `claude --bg` は裸のコマンドで呼ぶ。環境変数は前置せず、`--settings <file>` で渡す。
 - 事実と推論を分ける。事実には、実行したコマンドと出力の抜粋を添える。
 
