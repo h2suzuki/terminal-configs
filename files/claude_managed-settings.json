@@ -46,6 +46,8 @@
       "agent-browser *",
       "claude --bg *",
       "claude agents *",
+      "claude rm *",
+      "claude stop *",
       "agent_coord *"
     ],
     "filesystem": {
