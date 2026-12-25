@@ -33,7 +33,8 @@
           { "type": "command", "command": "/etc/claude-code/hooks/skill_reminder_gate.py gate" },
           { "type": "command", "command": "/etc/claude-code/hooks/comment_rationale_gate.py" },
           { "type": "command", "command": "/etc/claude-code/hooks/codex_order_scaffold.py" },
-          { "type": "command", "command": "/etc/claude-code/hooks/deny_llm_call_in_hook.py" }
+          { "type": "command", "command": "/etc/claude-code/hooks/deny_llm_call_in_hook.py" },
+          { "type": "command", "command": "/etc/claude-code/hooks/patch_loop_nudge.py", "timeout": 10 }
         ]
       },
       {
