@@ -1,7 +1,7 @@
 ---
 name: agent-coord
-description: Coordinate with other agent sessions on this host through the agent-coord ledger — scoped messaging and resource grants.
-when_to_use: TRIGGER when a session-start note reports unread agent-coord events, before touching a shared machine-wide resource (port, service, test rig, shared file) another session might also use, or on an acquire conflict instead of retrying. SKIP when no other agent-coord session is active on this host, or the task uses no shared resource.
+description: Coordinate with other agent sessions on this host through the agent-coord ledger — scoped messaging, resource grants, and one working tree per session.
+when_to_use: TRIGGER when a session-start note reports unread agent-coord events, before touching a shared machine-wide resource (port, service, test rig, shared file) another session might also use, on an acquire conflict instead of retrying, or when a call was refused because another session uses this working tree. SKIP when no other agent-coord session is active on this host, or the task uses no shared resource.
 ---
 
 # Agent Coordination
@@ -54,6 +54,23 @@ from ledger participation. Registration before the first input is not guaranteed
 This startup/resume timing is an accepted, documented caveat, not an outstanding
 automatic-registration fix. Do not reopen it without a new request or evidence
 that behavior changed; acceptance does not authorize asking for manual message relay.
+
+## One working tree, one session
+
+The hooks keep every git working tree to one session; you do nothing for it.
+The first session that runs a command or edits a file while standing in a tree
+has it, until its process ends or it works in another tree. A Bash call that
+starts in somebody else's tree, and an edit of a file there, are refused with
+`[agent-coord] Not done: <tree> is in use by another session …`.
+
+- Take a tree of your own (`EnterWorktree`) and repeat the call there. Do not
+  retry, and do not reach into the other tree from outside with `cd` or
+  `git -C`: the hooks cannot see that, and it is what the rule is for.
+- Reading with Read, Grep and Glob works everywhere.
+- Subagents, a `claude -p` that you start, and tasks that you give to Codex
+  count as you. `/clear` does not give the tree up.
+- There is no claim, hand-over or release. If the user wants this session to
+  have the tree, the other session has to end or to move.
 
 ## Rules
 

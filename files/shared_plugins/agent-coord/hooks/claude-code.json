@@ -1,5 +1,5 @@
 {
-  "description": "agent-coord: join the ledger and surface unread once per range.",
+  "description": "agent-coord: join the ledger, surface unread once per range, keep one working tree to one session.",
   "hooks": {
     "SessionStart": [
       {
@@ -49,6 +49,18 @@
           {
             "type": "command",
             "command": "agent_coord hook --client claude-code UserPromptSubmit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Monitor|Write|Edit|NotebookEdit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent_coord hook --client claude-code PreToolUse",
             "timeout": 10
           }
         ]
