@@ -7,7 +7,8 @@ Layers, top to bottom:
   Coordinator  lock + git facts resolved outside the lock + Journal write-through +
                post-commit fan-out to stream subscribers and the wake thread
   Ledger       pure in-memory state and every rule (sessions, per-recipient deliveries,
-               resources, requests, replay records); no I/O, injected clock
+               resources, requests, replay records, which agent process has which working
+               tree); no I/O but the liveness of that process, injected clock
   Journal      SQLite: write-through of changed rows, full reload at start / rollback
   transport    newline JSON-RPC over a Unix socket; Client; MCP stdio adapter; hooks; CLI
 """
@@ -38,8 +39,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-VERSION = "0.3.2"
-DB_SCHEMA_VERSION = 7
+VERSION = "0.4.0"
+DB_SCHEMA_VERSION = 8
 # 2026-10-18: Codex 0.163.0 (with the env opt-in) and agy 1.4.2 both called tools over it.
 MCP_PROTOCOL_VERSION = "2026-07-28"
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -230,6 +231,81 @@ def git_identity(cwd: str) -> Json:
     return identity
 
 
+# ---------------------------------------------------------------- working trees and agent processes
+
+
+def checkout_of(path: str) -> str | None:
+    """The working tree a path lies in, without running git: this decides on every tool call."""
+    here = os.path.realpath(path)
+    while True:
+        mark = os.path.join(here, ".git")
+        if os.path.isfile(os.path.join(mark, "HEAD")):
+            return here  # an empty .git is not a repository: sandboxes leave such places behind
+        if os.path.isfile(mark):
+            try:
+                target = Path(mark).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return here
+            # A submodule is part of the tree around it; a linked worktree is a tree of its own.
+            if "/modules/" not in target or "/worktrees/" in target:
+                return here
+        parent = os.path.dirname(here)
+        if parent == here:
+            return None
+        here = parent
+
+
+def proc_id(pid: int | str) -> str | None:
+    """pid:start time, which names one process for good; None once it has ended."""
+    try:
+        fields = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, ValueError, IndexError):
+        return None
+    return None if fields[0] in "ZX" else f"{int(pid)}:{fields[19]}"
+
+
+def proc_alive(ident: str) -> bool:
+    return proc_id(ident.partition(":")[0]) == ident
+
+
+def started_by(pid: str) -> str | None:
+    """The Claude Code process from whose Bash this one was started: Claude Code puts CLAUDE_PID
+    into the environment of every command (2.1.214)."""
+    try:
+        environ = Path(f"/proc/{int(pid)}/environ").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    return next(
+        (e[11:].decode() for e in environ if e.startswith(b"CLAUDE_PID=")), None
+    )
+
+
+def outermost(pid: str) -> str | None:
+    """The agent process at the top: a `claude -p` that a session runs works for that session."""
+    seen = {pid}
+    while (above := started_by(pid)) and above not in seen and proc_id(above):
+        seen.add(above)
+        pid = above
+    return proc_id(pid)
+
+
+def parent_process() -> str | None:
+    """The process that ran this hook, past the shell it used for that."""
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return None
+        if stat[stat.index("(") + 1 : stat.rindex(")")] not in SHELLS:
+            return str(pid)
+        pid = int(stat.rsplit(")", 1)[1].split()[1])
+    return None
+
+
+SHELLS = frozenset({"sh", "dash", "bash", "zsh"})
+
+
 # ---------------------------------------------------------------- clients
 
 
@@ -290,6 +366,28 @@ class ClientAdapter:
 
     def hook_cwd(self, payload: Json) -> str | None:
         return payload.get("cwd")
+
+    def hook_edits(self, payload: Json) -> list[str]:
+        """The files an edit tool is about to change, as its own input names them."""
+        tool_input = payload.get("tool_input") or {}
+        target = tool_input.get("file_path") or tool_input.get("notebook_path")
+        return [str(target)] if target else []
+
+    own_tree = "Start this session in a working tree of its own (git worktree add)."
+
+    def agent_process(self) -> tuple[str | None, bool]:
+        """The process a working tree belongs to, and whether this session is that process itself
+        or works for it. None if it cannot be told; nothing is refused then."""
+        return None, True
+
+    def hook_deny(self, event: str, reason: str) -> Json:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": event,
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }
 
     def hook_context(self, event: str, text: str) -> Json:
         return {
@@ -354,7 +452,15 @@ class ClaudeCodeAdapter(ClientAdapter):
             "SubagentStart": "start",
             "SessionEnd": "end",
             "SubagentStop": "end",
+            "PreToolUse": "gate",
         }.get(event, "nudge")
+
+    own_tree = "Make a tree of your own with EnterWorktree and repeat it there."
+
+    def agent_process(self) -> tuple[str | None, bool]:
+        pid = os.environ.get("CLAUDE_PID") or parent_process()
+        top = outermost(pid) if pid else None
+        return top, bool(pid) and top == proc_id(pid)
 
     def hook_inbox(self) -> str | None:
         # Documented for hooks since 2.1.224; the auth token only proves the session's own children.
@@ -430,7 +536,27 @@ class CodexAdapter(ClientAdapter):
             "SubagentStop": "end",
             "Stop": "idle",
             "Interrupt": "idle",
+            "PreToolUse": "gate",
         }.get(event, "nudge")
+
+    def agent_process(self) -> tuple[str | None, bool]:
+        # 2026-12-26 (Codex 0.180.0): hooks see the environment codex was started with, so a task
+        # that Claude Code has given to codex counts as Claude Code's own. A codex server that has
+        # outlived the Claude Code that started it works for one we cannot name.
+        if above := os.environ.get("CLAUDE_PID"):
+            return outermost(above), False
+        pid = parent_process()
+        return (proc_id(pid) if pid else None), True
+
+    def hook_edits(self, payload: Json) -> list[str]:
+        if payload.get("tool_name") != "apply_patch":
+            return super().hook_edits(payload)
+        tool_input = payload.get("tool_input") or {}
+        return re.findall(
+            r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$",
+            str(tool_input.get("command") or tool_input.get("patch") or ""),
+            flags=re.MULTILINE,
+        )
 
     def hook_silence(self, event: str) -> Json | None:
         # SubagentStop and Stop require JSON on stdout when the hook succeeds.
@@ -547,6 +673,8 @@ CREATE TABLE IF NOT EXISTS requests(
   req_id TEXT PRIMARY KEY, seq INTEGER, sender TEXT, scope_kind TEXT, scope_key TEXT,
   subject TEXT, body TEXT, state TEXT, result TEXT, resolved_by TEXT, resolved_at REAL,
   created_at REAL);
+CREATE TABLE IF NOT EXISTS checkouts(
+  path TEXT PRIMARY KEY, proc TEXT, agents TEXT, sid TEXT, since REAL);
 CREATE TABLE IF NOT EXISTS replays(key TEXT PRIMARY KEY, response TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER);
 """
@@ -584,9 +712,10 @@ TABLES: dict[str, tuple[tuple[str, ...], list[str]]] = {
             " resolved_at created_at"
         ),
     ),
+    "checkouts": (("path",), cols("path proc agents sid since")),
     "replays": (("key",), cols("key response ts")),
 }
-JSON_COLS = {("events", "body"), ("replays", "response")}
+JSON_COLS = {("events", "body"), ("replays", "response"), ("checkouts", "agents")}
 
 
 class Journal:
@@ -731,6 +860,7 @@ class Ledger:
         self.declarations: dict[str, dict[str, str]] = {}
         self.requests: dict[str, Json] = {}
         self.replays: dict[str, Json] = {}
+        self.checkouts: dict[str, Json] = {}  # working tree -> the process that has it
         self.last_seq = 0
         self.upserts: list[tuple[str, Json]] = []
         self.deletes: list[tuple[str, tuple]] = []
@@ -756,6 +886,7 @@ class Ledger:
             self.declarations.setdefault(r["key"], {})[r["sid"]] = r["purpose"]
         self.requests = {r["req_id"]: r for r in data["requests"]}
         self.replays = {r["key"]: r for r in data["replays"]}
+        self.checkouts = {r["path"]: r for r in data["checkouts"]}
         self.last_seq = max(
             data["last_seq"], self.events[-1]["seq"] if self.events else 0
         )
@@ -800,6 +931,9 @@ class Ledger:
             if record["ts"] < self.now() - REPLAY_TTL:
                 del self.replays[key]
                 self.drop("replays", key)
+        for path, checkout in list(self.checkouts.items()):
+            if not proc_alive(checkout["proc"]):
+                self._leave_checkout(path)
         present = {session["sid"]: session for session in self.present_sessions()}
         for req_id, request in list(self.requests.items()):
             closed_and_expired = (
@@ -2044,6 +2178,70 @@ class Ledger:
             ]
         }
 
+    # -- one working tree, one agent process
+    def checkout_gate(self, conn: str, p: Json) -> Json:
+        """May this process run a command standing in `stand`, or change files in `edits`?
+
+        Whoever stands in a free tree first has it, until its process ends or it stands
+        elsewhere. There is nothing to claim, hand over or give back.
+        """
+        proc = required(p, "proc", "agent process")
+        stand = p.get("stand")
+        for path in [*(p.get("edits") or []), *([stand] if stand else [])]:
+            held = self.checkouts.get(path)
+            if held and held["proc"] != proc:
+                owner = self.sessions.get(held["sid"] or "")
+                return {
+                    "allow": False,
+                    "path": path,
+                    "name": owner["name"] if owner else None,
+                    **{k: held[k] for k in ("proc", "sid", "since")},
+                }
+        if stand and p.get("take"):
+            self._stand(proc, str(p.get("agent") or ""), stand, p)
+        return {"allow": True}
+
+    def _stand(self, proc: str, agent: str, path: str, p: Json) -> None:
+        for other, row in list(self.checkouts.items()):
+            if other != path and row["proc"] == proc and agent in row["agents"]:
+                self._leave_checkout(other, agent)
+        row = self.checkouts.get(path)
+        if row is None:
+            row = self.checkouts[path] = {
+                "path": path,
+                "proc": proc,
+                "agents": [],
+                "sid": None,
+                "since": self.now(),
+            }
+        # /clear gives the same process another session id.
+        sid = row["sid"] if agent else p.get("sid")
+        if agent not in row["agents"] or row["sid"] != sid:
+            row["agents"] = sorted({*row["agents"], agent})
+            row["sid"] = sid or p.get("sid")
+            self.touch("checkouts", row)
+
+    def _leave_checkout(self, path: str, agent: str | None = None) -> None:
+        """One agent of the process stands elsewhere now; without agent: the process has ended."""
+        row = self.checkouts[path]
+        row["agents"] = [a for a in row["agents"] if agent is not None and a != agent]
+        if row["agents"]:
+            self.touch("checkouts", row)
+        else:
+            del self.checkouts[path]
+            self.drop("checkouts", path)
+
+    def checkout_leave(self, conn: str, p: Json) -> Json:
+        """A subagent, or a task given to another client, has ended."""
+        proc, agent = (
+            required(p, "proc", "agent process"),
+            required(p, "agent", "agent"),
+        )
+        for path, row in list(self.checkouts.items()):
+            if row["proc"] == proc and agent in row["agents"]:
+                self._leave_checkout(path, agent)
+        return {"left": agent}
+
     # -- overview
     def status(
         self,
@@ -2093,6 +2291,7 @@ class Ledger:
                 for s in self.waiters[k]
             ],
             "requests": self.open_requests(None),
+            "checkouts": [self.checkouts[k] for k in sorted(self.checkouts)],
         }
 
 
@@ -2100,7 +2299,7 @@ METHODS = frozenset(
     (
         "join attach reparent update activity leave whoami sessions send catchup ack peek nudge stop_nudge history request"
         " resolve cancel requests acquire release force_release resource_transfer resource_accept"
-        " declare resources status"
+        " declare resources checkout_gate checkout_leave status"
     ).split()
 )
 USER_ONLY = frozenset({"force_release"})
@@ -2916,19 +3115,68 @@ def hook_main(client_name: str, event: str, stdin: TextIO, stdout: TextIO) -> in
         client = Client(autostart=role != "end" and event != "Interrupt")
     except CoordError as error:
         print(f"agent_coord hook: {error}", file=sys.stderr)
-        if output := adapter.hook_silence(event):
+        if output := unchecked(role, error) or adapter.hook_silence(event):
             stdout.write(json_line(output))
         return 0
     try:
         output = hook_dispatch(client, adapter, identity, event, role, payload)
     except CoordError as error:
-        output = adapter.hook_silence(event)
+        output = unchecked(role, error) or adapter.hook_silence(event)
         print(f"agent_coord hook: {error}", file=sys.stderr)
     finally:
         client.close()
     if output is not None:
         stdout.write(json_line(output))
     return 0
+
+
+def unchecked(role: str, error: CoordError) -> Json | None:
+    """A broken coordinator must not stop all work, and must not go unnoticed either."""
+    if role != "gate":
+        return None
+    return {
+        "systemMessage": "[agent-coord] could not check whether another session uses this"
+        f" working tree: {error}"
+    }
+
+
+def tree_check(
+    client: Client,
+    adapter: ClientAdapter,
+    identity: Identity,
+    payload: Json,
+    take: bool,
+) -> str | None:
+    """None, or whose working tree it is. A command counts where it starts, an edit where the file is:
+    both are fields of the input. What a command does elsewhere is not visible here."""
+    proc, itself = adapter.agent_process()
+    if not proc:
+        return None
+    sid = session_id_for(identity.client, str(payload.get("session_id")))
+    files = adapter.hook_edits(payload)
+    here = checkout_of(identity.cwd)
+    edits = {
+        checkout_of(os.path.join(identity.cwd, os.path.expanduser(f))) for f in files
+    } - {None}
+    stand = here if here and (not files or here in edits) else None
+    if not stand and not edits:
+        return None
+    verdict = client.call(
+        "checkout_gate",
+        proc=proc,
+        agent=payload.get("agent_id") or ("" if itself else sid),
+        sid=sid,
+        stand=stand,
+        edits=sorted(e for e in edits if e),
+        take=take,
+    )
+    if verdict["allow"]:
+        return None
+    return (
+        f"{verdict['path']} is in use by another session: {verdict['name'] or 'unnamed'}"
+        f" ({verdict['sid']}, pid {verdict['proc'].partition(':')[0]},"
+        f" since {fmt_time(verdict['since'])})."
+    )
 
 
 def adopt_spawner(
@@ -2966,7 +3214,21 @@ def hook_dispatch(
     sid = session_id_for(identity.client, str(identity.native_id))
     turn_id = payload.get("turn_id")
     turn_id = str(turn_id) if turn_id else None
+    if role == "gate":
+        if taken := tree_check(client, adapter, identity, payload, take=True):
+            return adapter.hook_deny(
+                event,
+                f"[agent-coord] Not done: {taken} One working tree belongs to one session."
+                f" {adapter.own_tree} Reading files here is fine. The tree is free as soon as"
+                " that session ends or works in another tree.",
+            )
+        return adapter.hook_silence(event)
     if role == "end":
+        proc, itself = adapter.agent_process()
+        if proc and (payload.get("agent_id") or not itself):
+            client.call(
+                "checkout_leave", proc=proc, agent=payload.get("agent_id") or sid
+            )
         try:
             client.call("attach", sid=sid, native_id=identity.native_id)
         except CoordError as error:
@@ -2999,6 +3261,11 @@ def hook_dispatch(
                 if nudge.get("text"):
                     joined = {**joined, "compact_nudge": nudge["text"]}
         context = joined_text(joined, sid)
+        if taken := tree_check(client, adapter, identity, payload, take=False):
+            context += (
+                f"\n[agent-coord] {taken} Commands and edits here will be refused."
+                f" {adapter.own_tree}"
+            )
         if joined.get("compact_nudge"):
             context += "\n" + joined["compact_nudge"]
         return adapter.hook_context(
@@ -3272,6 +3539,23 @@ def render_status(status: Json) -> str:
                     "waiting",
                     "pending_to",
                 ],
+            ),
+        ]
+    if status["checkouts"]:
+        parts += [
+            "",
+            "Working trees (one per session; free when its process ends or works elsewhere)",
+            table(
+                [
+                    [
+                        c["path"],
+                        c["sid"] or "-",
+                        c["proc"].partition(":")[0],
+                        fmt_time(c["since"]),
+                    ]
+                    for c in status["checkouts"]
+                ],
+                ["tree", "session", "pid", "since"],
             ),
         ]
     if status["requests"]:

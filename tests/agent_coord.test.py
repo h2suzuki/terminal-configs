@@ -39,6 +39,20 @@ Claim map (ID -> requirement):
   F4-5   F4 resources hand over by transfer -> accept, in one step at accept
   F4-6   F4 a use declaration is recorded without taking the exclusive grant
   F6-1   F6 status shows self-report and observation separately, waiters, capabilities, service
+  F5-1   F5 one working tree belongs to one agent process: the first that runs a command or changes
+         a file standing in it; a command or an edit of another process there is refused, in every
+         permission mode, while reading tools are not even asked about
+  F5-2   F5 nothing is claimed, handed over or given back: the tree is free when the process has
+         ended (also without SessionEnd) or stands in another tree; a reused pid is not the owner
+  F5-3   F5 the process counts, not the session id: /clear, subagents, a nested `claude -p` and a
+         task given to Codex belong to it; a subagent in a tree of its own does not move the root
+  F5-4   F5 a command counts where it starts, an edit where the file is; an edit elsewhere is refused
+         only in somebody else's tree and takes nothing
+  F5-5   F5 linked worktrees are trees of their own, a submodule is part of the tree around it,
+         outside a repository nothing is checked
+  F5-6   F5 the owner survives a restart of the daemon; an unreachable daemon refuses nothing and
+         tells the user
+  F5-7   F5 a session that starts in somebody else's tree is told at once
   F7-1   F7 a caller acts only as the session it registered on this connection (or by token)
   F7-2   4.3 the coordinator-issued token alone names and attaches its session; nothing else does
   F7-3   F7 unreachable daemon is diagnosed; no second ledger
@@ -65,6 +79,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -2012,7 +2027,9 @@ class ScenarioTest(Fixture):
 # ------------------------------------------------------------------ adapters: hooks and MCP
 
 
-class HookTest(Fixture):
+class HookFixture(Fixture):
+    """A daemon and the hook entry, as the clients call it."""
+
     def setUp(self) -> None:
         super().setUp()
         self.daemon = Daemon(self.home)
@@ -2020,6 +2037,20 @@ class HookTest(Fixture):
         os.environ["AGENT_COORD_NO_AUTOSTART"] = "1"
         self.addCleanup(os.environ.pop, "AGENT_COORD_NO_AUTOSTART", None)
 
+    def hook(self, client: str, event: str, payload: dict) -> dict | None:
+        out = io.StringIO()
+        env = (
+            {"CODEX_THREAD_ID": str(payload.get("session_id") or "")}
+            if client == "codex"
+            else {}
+        )
+        with patch.dict(os.environ, env):
+            rc = coord.hook_main(client, event, io.StringIO(json.dumps(payload)), out)
+        self.assertEqual(rc, 0)
+        return json.loads(out.getvalue()) if out.getvalue().strip() else None
+
+
+class HookTest(HookFixture):
     def test_codex_and_claude_hook_manifests_match_the_registered_roles(self):
         hooks_dir = REPO_ROOT / "files/shared_plugins/agent-coord/hooks"
         codex = json.loads((hooks_dir / "codex.json").read_text())["hooks"]
@@ -2034,6 +2065,7 @@ class HookTest(Fixture):
                 "Stop",
                 "Interrupt",
                 "UserPromptSubmit",
+                "PreToolUse",
                 "PostToolUse",
             },
         )
@@ -2046,25 +2078,19 @@ class HookTest(Fixture):
                 "SubagentStop",
                 "Stop",
                 "UserPromptSubmit",
+                "PreToolUse",
                 "PostToolUse",
             },
         )
         for event in ("SessionEnd", "Interrupt"):
             self.assertLessEqual(codex[event][0]["hooks"][0]["timeout"], 3)
-        self.assertNotIn("PreToolUse", codex)
-        self.assertNotIn("PreToolUse", claude)
-
-    def hook(self, client: str, event: str, payload: dict) -> dict | None:
-        out = io.StringIO()
-        env = (
-            {"CODEX_THREAD_ID": str(payload.get("session_id") or "")}
-            if client == "codex"
-            else {}
-        )
-        with patch.dict(os.environ, env):
-            rc = coord.hook_main(client, event, io.StringIO(json.dumps(payload)), out)
-        self.assertEqual(rc, 0)
-        return json.loads(out.getvalue()) if out.getvalue().strip() else None
+        gated = {"Bash", "Write", "Edit"}
+        for hooks, own in ((codex, "apply_patch"), (claude, "NotebookEdit")):
+            matcher = re.compile(hooks["PreToolUse"][0]["matcher"])
+            for tool in (*gated, own):
+                self.assertTrue(matcher.search(tool), tool)
+            for tool in ("Read", "Grep", "Glob", "EnterWorktree", "BashOutput"):
+                self.assertFalse(matcher.search(tool), tool)
 
     def hook_without_error(self, client: str, event: str, payload: dict) -> dict | None:
         """The hook, plus the proof it did not fall back to silence: a failed call prints."""
@@ -3306,6 +3332,243 @@ META = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientCapabilities": {},
 }
+
+
+class CheckoutTest(HookFixture):
+    """F5: real processes stand for the agents; the hook finds them as it does for the real ones."""
+
+    def agent(self, above: subprocess.Popen | None = None) -> subprocess.Popen:
+        env = {"PATH": "/usr/bin:/bin"}
+        if above:
+            env["CLAUDE_PID"] = str(above.pid)
+        proc = subprocess.Popen(["sleep", "600"], env=env)
+        self.addCleanup(self.end, proc)
+        wait_for(lambda: Path(f"/proc/{proc.pid}/comm").read_text() == "sleep\n")
+        return proc
+
+    @staticmethod
+    def end(proc: subprocess.Popen) -> None:
+        proc.kill()
+        proc.wait()
+
+    def gate(
+        self,
+        proc: subprocess.Popen,
+        cwd: Path,
+        file: Path | str | None = None,
+        *,
+        client: str = "claude-code",
+        session: str | None = None,
+        event: str = "PreToolUse",
+        **extra: Any,
+    ) -> str | None:
+        """What the agent is told: None if the call goes through."""
+        payload = {
+            "session_id": session or f"s{proc.pid}",
+            "cwd": str(cwd),
+            "tool_name": "Edit" if file else "Bash",
+            "tool_input": {"file_path": str(file)} if file else {"command": "ls"},
+            **extra,
+        }
+        with patch.dict(os.environ, {"CLAUDE_PID": str(proc.pid)}):
+            out = self.hook(client, event, payload)
+        if not out:
+            return None
+        if "systemMessage" in out:
+            return out["systemMessage"]
+        answer = out["hookSpecificOutput"]
+        if event != "PreToolUse":
+            return answer["additionalContext"]
+        self.assertEqual(answer["permissionDecision"], "deny")
+        return answer["permissionDecisionReason"]
+
+    def test_f5_1_the_first_in_a_tree_has_it_and_others_are_refused(self):
+        a, b = self.agent(), self.agent()
+        self.assertIsNone(self.gate(a, self.repo))
+        self.assertIsNone(self.gate(a, self.repo / ".git"))
+        refused = self.gate(b, self.repo)
+        self.assertIn(f"{self.repo} is in use by another session", refused)
+        self.assertIn(f"pid {a.pid}", refused)
+        self.assertIn("EnterWorktree", refused)
+        self.assertIsNotNone(self.gate(b, self.repo, self.repo / "README"))
+        self.assertIsNotNone(self.gate(b, self.repo, self.repo / "new" / "file"))
+        self.assertIsNone(self.gate(a, self.repo, self.repo / "README"))
+        self.assertIsNone(self.gate(b, self.wt))
+
+    def test_f5_1_two_at_the_same_moment_one_wins(self):
+        agents = [self.agent() for _ in range(6)]
+        told: list[bool] = []
+
+        def ask(proc: subprocess.Popen) -> None:
+            client = coord.Client()
+            answer = client.call(
+                "checkout_gate",
+                proc=coord.proc_id(proc.pid),
+                stand=str(self.repo),
+                take=True,
+            )
+            told.append(answer["allow"])
+            client.close()
+
+        threads = [threading.Thread(target=ask, args=(a,)) for a in agents]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(told), [False] * 5 + [True])
+
+    def test_f5_2_the_tree_is_free_when_the_process_has_ended(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.end(a)
+        self.assertIsNone(self.gate(b, self.repo))
+
+    def test_f5_2_a_reused_pid_is_not_the_owner(self):
+        a, b = self.agent(), self.agent()
+        me = self.daemon.client()
+        self.addCleanup(me.close)
+        stale = f"{b.pid}:1"
+        with patch.object(coord, "proc_alive", lambda ident: True):
+            me.call("checkout_gate", proc=stale, stand=str(self.repo), take=True)
+        self.assertIsNone(self.gate(a, self.repo))
+
+    def test_f5_2_the_tree_is_free_when_the_session_works_in_another(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.gate(a, self.wt)
+        self.assertIsNone(self.gate(b, self.repo))
+        self.assertIn(str(self.repo), self.gate(a, self.repo))
+        self.assertIsNotNone(self.gate(b, self.wt))
+
+    def test_f5_3_clear_and_subagents_keep_the_tree(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo, session="one")
+        self.gate(a, self.repo, session="one", event="SessionEnd")
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNone(self.gate(a, self.repo, session="two"))
+        self.assertIn("cc-two", self.gate(b, self.repo))
+        self.assertIsNone(self.gate(a, self.repo, session="two", agent_id="sub"))
+
+    def test_f5_3_a_subagent_in_its_own_tree_leaves_the_root_where_it_is(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.gate(a, self.wt, agent_id="sub")
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNotNone(self.gate(b, self.wt))
+        self.gate(a, self.repo, event="SubagentStop", agent_id="sub")
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNone(self.gate(b, self.wt))
+
+    def test_f5_3_a_nested_claude_belongs_to_the_session_that_runs_it(self):
+        a, b = self.agent(), self.agent()
+        nested = self.agent(above=a)
+        self.gate(a, self.repo)
+        self.assertIsNone(self.gate(nested, self.repo))
+        self.assertIsNone(self.gate(nested, self.wt))
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNotNone(self.gate(b, self.wt))
+        self.assertIsNone(self.gate(a, self.wt, self.wt / "README"))
+
+    def test_f5_3_a_task_given_to_codex_belongs_to_claude_code(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.assertIsNone(self.gate(a, self.repo, client="codex", session="t1"))
+        self.assertIsNone(self.gate(a, self.wt, client="codex", session="t2"))
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNotNone(self.gate(b, self.wt, client="codex", session="t3"))
+        self.gate(a, self.wt, client="codex", session="t2", event="SessionEnd")
+        self.assertIsNone(self.gate(b, self.wt))
+
+    def test_f5_3_codex_without_a_living_claude_is_not_refused(self):
+        a, gone = self.agent(), self.agent()
+        self.end(gone)
+        self.gate(a, self.repo)
+        self.assertIsNone(self.gate(gone, self.repo, client="codex", session="t1"))
+
+    def test_f5_3_codex_on_its_own_is_an_agent_like_any_other(self):
+        a = self.agent()
+        self.gate(a, self.repo)
+        payload = {
+            "session_id": "t1",
+            "cwd": str(self.repo),
+            "tool_name": "apply_patch",
+            "tool_input": {
+                "command": "*** Begin Patch\n*** Update File: README\n@@\n-x\n+y\n*** End Patch"
+            },
+        }
+        with patch.object(coord, "parent_process", lambda: str(os.getpid())):
+            os.environ.pop("CLAUDE_PID", None)
+            out = self.hook("codex", "PreToolUse", payload)
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn(f"pid {a.pid}", reason)
+        self.assertNotIn("EnterWorktree", reason)
+
+    def test_f5_4_an_edit_elsewhere_is_refused_only_in_a_taken_tree(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.assertIsNone(self.gate(a, self.repo, self.wt / "README"))
+        self.assertIsNone(self.gate(b, self.wt))
+        self.assertIsNotNone(self.gate(a, self.repo, self.wt / "README"))
+        link = self.tmp / "link"
+        link.symlink_to(self.wt)
+        self.assertIsNotNone(self.gate(a, self.repo, link / "README"))
+        self.assertIsNotNone(self.gate(a, self.repo, "../wt/repo/feature/README"))
+        self.assertIsNone(self.gate(a, self.repo, self.tmp / "loose"))
+
+    def test_f5_5_what_counts_as_a_tree(self):
+        git(
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            str(self.other),
+            "sub",
+            cwd=str(self.repo),
+        )
+        self.assertEqual(
+            coord.checkout_of(str(self.repo / "sub" / "x")), str(self.repo)
+        )
+        self.assertEqual(coord.checkout_of(str(self.wt / "a" / "b")), str(self.wt))
+        (self.tmp / "loose" / ".git").mkdir(parents=True)
+        self.assertNotEqual(
+            coord.checkout_of(str(self.tmp / "loose")), str(self.tmp / "loose")
+        )
+        a, b = self.agent(), self.agent()
+        self.assertIsNone(self.gate(a, self.tmp))
+        self.assertIsNone(self.gate(b, self.tmp))
+
+    def test_f5_6_a_restart_keeps_the_owner(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.daemon.stop()
+        self.daemon = Daemon(self.home)
+        self.addCleanup(self.daemon.stop)
+        self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNone(self.gate(a, self.repo))
+
+    def test_f5_6_without_the_daemon_nothing_is_refused_and_the_user_is_told(self):
+        a = self.agent()
+        self.daemon.stop()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIn("could not check", self.gate(a, self.repo))
+
+    def test_f5_7_a_session_that_starts_in_a_taken_tree_is_told(self):
+        a, b = self.agent(), self.agent()
+        self.assertNotIn("in use", self.gate(a, self.repo, event="SessionStart"))
+        self.gate(a, self.repo)
+        self.assertIn("in use", self.gate(b, self.repo, event="SessionStart"))
+        self.assertNotIn("in use", self.gate(b, self.wt, event="SessionStart"))
+        self.assertIsNone(self.gate(a, self.repo))
+
+    def test_f6_1_status_lists_the_trees(self):
+        a = self.agent()
+        self.gate(a, self.repo, session="one")
+        me = self.daemon.client()
+        self.addCleanup(me.close)
+        text = coord.render_status(me.call("status"))
+        self.assertRegex(text, rf"{re.escape(str(self.repo))} +cc-one +{a.pid}")
 
 
 class McpTest(Fixture):

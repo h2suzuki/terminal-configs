@@ -12,12 +12,13 @@ adapter from a client's other available features and from unverified candidates.
 2. [Wake methods](#wake-methods)
 3. [Notification lifecycle](#notification-lifecycle)
 4. [Stop continuation rule](#stop-continuation-rule)
-5. [Hook contracts](#hook-contracts)
+5. [One working tree, one agent process](#one-working-tree-one-agent-process)
+6. [Hook contracts](#hook-contracts)
    - [Codex](#codex)
    - [Claude Code](#claude-code)
    - [Antigravity](#antigravity)
-6. [No-op and failure outcomes](#no-op-and-failure-outcomes)
-7. [Sources](#sources)
+7. [No-op and failure outcomes](#no-op-and-failure-outcomes)
+8. [Sources](#sources)
 
 ## Scope and invariants
 
@@ -29,7 +30,8 @@ adapter from a client's other available features and from unverified candidates.
   when an idle session has no such boundary. Checks at these boundaries must
   return promptly and must not use a blocking decision to await a message.
 - A hook with no actionable unread events must not stop a prompt, tool, or
-  turn. Agent-coord does not register `PreToolUse` and does not gate edits.
+  turn. The one hook that refuses a call is `PreToolUse`, and only because of
+  the working tree (below), never because of a message.
 - A `Stop` continuation asks the agent to `catchup`, handle relevant events,
   and `ack`. It is never a substitute for an inbox delivery and never grants
   authority beyond the user's instructions.
@@ -187,6 +189,42 @@ changelog describes a configurable limit for consecutive continuations; its
 hook reference does not give a number.[3][4] Agent-coord's one-continuation
 rule is its own policy and does not rely on a host limit.
 
+## One working tree, one agent process
+
+Two sessions in one checkout take each other's staged files into their commits,
+switch branches under each other and reset each other's work. The rule against
+that is enforced here, not left to instructions.
+
+**Who.** The owner is a process, named by pid and start time, not a session id.
+Claude Code puts its own pid into the environment of hooks and commands as
+`CLAUDE_PID` (documented, 2.1.214). Following that variable upwards through
+`/proc/<pid>/environ` finds the outermost Claude Code, so a nested `claude -p`
+and a Codex task belong to the session that started them. (Checked 2026-12-26
+with Codex 0.180.0: its hooks see the environment that codex was started with.)
+A Codex server whose Claude Code has ended works for a session that cannot be
+named; it is neither refused nor recorded.
+
+**When.** A Bash call counts where it starts (`cwd`), an edit where the file is
+(`file_path`, `notebook_path`, the file lines of `apply_patch`). Nothing is
+derived from the text of a command. Standing in a free tree takes it; an edit in
+another free tree takes nothing. The tree is free again when the process has
+ended, which is seen without `SessionEnd`, or when the process stands in another
+tree. A subagent in a worktree of its own holds that one in addition.
+
+**What is a tree.** The nearest directory upwards with a `.git`. A linked
+worktree is a tree of its own; a submodule belongs to the tree around it.
+
+**What this does not see.** A command that starts in the session's own tree and
+writes into another one by path (`cd ../other && …`, `git -C`, `> /other/file`).
+A hook cannot know that before the command runs, and guessing from the text
+would be wrong in both directions. Antigravity is not covered; its hooks were
+not tested for this.
+
+An earlier version had worktree ownership with claim, transfer and accept
+(removed in a465b81). It protected only sessions that had claimed a tree, and
+only from Edit and Write, so nobody had a benefit from it. There is nothing of
+that kind here: no command, no tool, no state that a session has to manage.
+
 ## Hook contracts
 
 The MCP adapter holds no session. Every tool call carries `member`, the token the
@@ -211,6 +249,7 @@ blocking decision.
 | `SessionStart` | Adds startup context; also runs after compaction.[1] | Join or restore the session and inject its member line; on compaction, surface unread context without ending the active turn. Never block. |
 | `SubagentStart` | Adds context to a starting subagent.[1] | Join the child session, record its parent, and inject the child's own member line. Never block. |
 | `UserPromptSubmit` | `decision: "block"` rejects the prompt; `additionalContext` adds developer context.[1] | Mark the turn active, admit a queued wake if present, and add context for new unread. A stale wake or empty inbox does not reject the prompt. |
+| `PreToolUse` | `permissionDecision: "deny"` stops the call and gives the reason to the model.[1] | Refuse a command or an edit in a working tree that another agent process has. |
 | `PostToolUse` | Adds context after a completed tool; can also block tool-result processing.[1] | Surface new unread during the active turn. Never block the tool result. |
 | `Stop` | `decision: "block"` creates a continuation prompt for the same turn.[1] | Apply the one-continuation rule. Otherwise return `{"continue":true}` and mark the turn idle. |
 | `Interrupt` | Runs for a user-interrupted main turn; cannot cancel the interruption or restart the turn.[1] | Clear that turn's active marker so later delivery can proceed. Do not immediately queue its old unread or block. |
@@ -224,6 +263,7 @@ blocking decision.
 | `SessionStart` | Adds context when a session starts.[2] | Join, report peers/unread count, and inject the member line (again on resume and compaction). Never block. |
 | `SubagentStart` | Fires when an Agent-tool subagent is spawned; payload names the child in `agent_id` and the parent in `session_id`.[2] | Join the child as `cc-<agent_id>` under its parent, report both, and inject the child's own member line. Never block. |
 | `UserPromptSubmit` | `decision: "block"` discards the prompt; `additionalContext` adds context without rejecting it.[2] | Add a reminder for new unread; do not reject the user's prompt. |
+| `PreToolUse` | `permissionDecision: "deny"` stops the call in every permission mode and gives the reason to Claude.[2] | Refuse a command or an edit in a working tree that another agent process has. |
 | `PostToolUse` | Adds feedback or context after a tool completes.[2] | Surface new unread; never block the tool result. |
 | `Stop` | `decision: "block"` prevents stopping and gives Claude a reason to continue.[2] | Apply the one-continuation rule. Otherwise exit successfully without a decision. |
 | `SessionEnd` | Cannot prevent session termination. Its default timeout is 1.5 seconds; a plugin-provided hook timeout does not raise the overall budget.[2] | Leave the ledger without starting an offline daemon. Use the default timeout. |
@@ -245,6 +285,7 @@ blocking decision.
 | Signed Codex queue prompt is stale, duplicated, or has no unread left | Admit the prompt without a hook block; emit no unread context. The already-queued prompt may still start an empty turn. |
 | A queued Codex reminder is still waiting | Do not queue another reminder for that session; its admission can carry newer unread. |
 | A `Stop` continuation did not lead to an `ack` | Do not block again for the same outstanding range. Keep the inbox intact for `catchup` or later context injection. |
+| `PreToolUse` cannot reach the ledger | Let the call through and tell the user with `systemMessage`. A broken coordinator must not stop all work, and must not go unnoticed. |
 | Hook identity is missing or the ledger connection fails | The hook exits successfully without a blocking decision. The failure does not acknowledge the inbox. |
 | A push wake channel is unavailable | Leave unread deliveries intact for the next hook boundary or `catchup`; a failed push must not create a blocking hook response. |
 | `SessionEnd` or `Interrupt` finds no daemon | Do not start one solely for cleanup. Do not block the host lifecycle event. |
