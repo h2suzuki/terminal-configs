@@ -63,9 +63,11 @@ has it, until its process ends or it works in another tree. A Bash call that
 starts in somebody else's tree, and an edit of a file there, are refused with
 `[agent-coord] Not done: <tree> is in use by another session …`.
 
-- Take a tree of your own (`EnterWorktree`) and repeat the call there. Do not
-  retry, and do not reach into the other tree from outside with `cd` or
-  `git -C`: the hooks cannot see that, and it is what the rule is for.
+- Work in a tree of your own. In Claude Code, make one with `EnterWorktree` and
+  repeat the call there. In Codex, start the session in a tree that was made
+  with `git worktree add`. Do not retry, and do not reach into the other tree
+  from outside with `cd` or `git -C`: the hooks cannot see that, and it is what
+  the rule is for.
 - Reading with Read, Grep and Glob works everywhere.
 - Subagents, a `claude -p` that you start, and tasks that you give to Codex
   count as you. `/clear` does not give the tree up.

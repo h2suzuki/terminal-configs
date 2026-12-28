@@ -251,10 +251,7 @@ A hook cannot know that before the command runs, and guessing from the text
 would be wrong in both directions. Antigravity is not covered; its hooks were
 not tested for this.
 
-An earlier version had worktree ownership with claim, transfer and accept
-(removed in a465b81). It protected only sessions that had claimed a tree, and
-only from Edit and Write, so nobody had a benefit from it. There is nothing of
-that kind here: no command, no tool, no state that a session has to manage.
+There is no command, no tool and no state that a session has to manage.
 
 ## Hook contracts
 
