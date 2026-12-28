@@ -52,10 +52,5 @@ Claude Code 2.1.148 以降 "court" とうい文字列が混入し Tool Call が�
 
 session を跨いで引き継ぐ未完了作業の概要。詳細は last-session-handoff.md の同名節、経緯は git 履歴。
 
-- codex_delegation_gate の SAFE_CLI に remote-control を足す件 — 再開点: 提案中、足すかをユーザーが決める
-- agent_coord の 2 環境疎通 — 再開点: session 間の send/catchup/ack と resource transfer→accept を Codex と試す (完了したかは未確認)
-- lessons-learned repo の public / private 分離 — 再開点: 別マシンで branch wip/lessons-learned-split を探す (保留)
-- report-in-plain-words skill の仕上げ — 再開点: 上と同じ branch 待ち (保留)
-- 教訓「自分が回す loop の停止判断」の memory entry 化 — 再開点: 別マシンの transcript ff720c04 を読む (保留)
-- 「先に形を決めて材料を当てはめる」を止める機構 — 再開点: 作るかをユーザーが判断 (要相談)
+- agent_coord の 2 環境疎通 — 再開点: 次に Codex を使う時に、resource transfer→accept と、作業ツリーの確認 (PreToolUse) の動作を試す (send/catchup/ack は 2026-10-19 に確認済み)
 - 随伴エージェント待ちの 4 案件 — 再開点: 随伴エージェントが使えるまで触らない (凍結)
