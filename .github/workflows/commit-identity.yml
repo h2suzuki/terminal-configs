@@ -1,0 +1,19 @@
+# A cloud session of Claude Code has another git identity by default, and does not
+# always run the hooks of this setup. So GitHub looks at the commits themselves.
+name: commit-identity
+on: push
+permissions: {}
+jobs:
+  check:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse commits that do not carry the identity of the maintainer
+        shell: bash
+        run: |
+          git clone --quiet --bare "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" repo
+          git -C repo log --format='%h|%ae|%ce|%an|%s' "$GITHUB_SHA" > commits
+          me='h2suzuki@(gmail[.]com|users[.]noreply[.]github[.]com)'
+          awk -F'|' -v me="$me" '
+            $2 !~ "^" me "$" || $3 !~ "^(" me "|noreply@github[.]com)$" { print; bad = 1 }
+            END { if (!NR) { print "no commits found"; bad = 1 } exit bad }' commits
