@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count assertions Claude wrote before investigating, per session transcript.
 
-Measurement for the primary-source trial (`primary_source_nudge.py`): the failure
+Measurement for the rule to check primary sources before a claim: the failure
 being measured is a claim written before any tool call in the same turn, so the
 metric is deterministic and needs no LLM.
 

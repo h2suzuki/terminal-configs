@@ -48,7 +48,6 @@ SESSION_HOOKS = (
         os.path.join(ROOT, "shared_hooks", "plan_first_nudge.py"),
         False,
     ),
-    ("UserPromptSubmit", os.path.join(HOOKS, "primary_source_nudge.py"), False),
     ("MessageDisplay", COURT, False),
     ("Stop", os.path.join(HOOKS, "stop_checks.py"), False),
     ("Stop", os.path.join(HOOKS, "question_research_gate.py"), True),
