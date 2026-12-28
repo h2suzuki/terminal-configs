@@ -83,8 +83,10 @@ idle, Claude Code starts a new turn with the message."[10] Checked 2026-12-28 on
   the first was unacked.
 - A busy session got the first and the second message when the running tool call
   ended, before its next one.
-- A message for a subagent reached the root, which relayed it with `SendMessage`;
-  the subagent got it 13 seconds after it was sent.
+- A message for a subagent reached the root in all five runs. Four roots relayed it
+  with `SendMessage`, and the subagent read it within 17 seconds, also between its
+  own tool calls; the fifth, whose agent-coord MCP server was down, did not relay
+  it. The relay is up to the root's model; the hook had told the subagent itself.
 
 Each new event wakes, not each unread range. A receiver acks after it has acted, so
 "stop, do not do that" comes while the first message is unacked. With one wake per
@@ -100,7 +102,9 @@ A wake that finds no socket file, or no listener behind it, drops the inbox; the
 session then ages out on the one-hour silence TTL, as subagents and Codex and
 Antigravity sessions always do.
 No hook runs for a Claude Code subagent while it works, so only its own agent_coord
-calls count: after an hour without one, a message to it is stored but not relayed.
+calls count: after an hour without one, a message to it is stored but not relayed
+(read from the code, not measured). A nested subagent likewise stays recorded under
+the root until its `SubagentStop`.
 
 The official documentation defines only the optional auth line, whose token
 `CLAUDE_CODE_MESSAGING_TOKEN` proves a message came from the session's own child
