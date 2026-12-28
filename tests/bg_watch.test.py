@@ -11,7 +11,8 @@ Contract (each claim maps to one test):
   C5  nothing is sent at start; while the child runs one "running" message per interval, then exactly one
       "finished" message when it exits
   C6  messages name the label, the log path and the last 5 log lines cut to 200 chars; "running" reports the
-      log growth since the previous message; each ends by asking for an ack, without which no later message wakes
+      log growth since the previous message; each ends by asking for an ack, without which it stays
+      unread and no later message wakes Codex
   C7  the agent_coord token never reaches the log, meta, exit file, stdout, stderr or any sent text
   C8  agent_coord failing (whoami or send) never stops the child or changes its exit code; stderr says so
   C9  --no-notify calls agent_coord not at all
@@ -332,7 +333,7 @@ class NotifyTest(BgWatchCase):
         self.assertEqual(
             first[-1],
             "様子を確かめ、止まっている・異常なら原因を調べて対処すること。"
-            "読んだら agent_coord で ack すること（しないと次の知らせで起こされない）。",
+            "読んだら agent_coord で ack すること（しないと未読のまま残り、Codex では次の知らせで起こされない）。",
         )
 
     def test_c6_finished_text_has_exit_code_and_last_five_lines(self):
@@ -356,7 +357,7 @@ class NotifyTest(BgWatchCase):
         self.assertEqual(
             lines[-1],
             "結果を確かめ、次の作業に進むこと。"
-            "読んだら agent_coord で ack すること（しないと次の知らせで起こされない）。",
+            "読んだら agent_coord で ack すること（しないと未読のまま残り、Codex では次の知らせで起こされない）。",
         )
 
     def test_c7_token_never_leaks(self):

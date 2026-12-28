@@ -21,8 +21,8 @@ TAIL_LINE_CHARS = 200
 TAIL_READ_BYTES = 64 * 1024
 DRAIN_SECONDS = 5  # how long to wait for output still held by a surviving grandchild
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-# agent_coord holds back every later wake until the pushed message is acked
-ACK_NOTE = "読んだら agent_coord で ack すること（しないと次の知らせで起こされない）。"
+# For Codex, agent_coord holds back every later wake until the pushed message is acked
+ACK_NOTE = "読んだら agent_coord で ack すること（しないと未読のまま残り、Codex では次の知らせで起こされない）。"
 RUNNING_FOOTER = (
     "様子を確かめ、止まっている・異常なら原因を調べて対処すること。" + ACK_NOTE
 )
