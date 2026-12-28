@@ -312,7 +312,8 @@ blocking decision.
 | Signed Codex queue prompt is stale, duplicated, or has no unread left | Admit the prompt without a hook block; emit no unread context. The already-queued prompt may still start an empty turn. |
 | A queued Codex reminder is still waiting | Do not queue another reminder for that session; its admission can carry newer unread. |
 | A `Stop` continuation did not lead to an `ack` | Do not block again for the same outstanding range. Keep the inbox intact for `catchup` or later context injection. |
-| `PreToolUse` cannot reach the ledger | Let the call through and tell the user with `systemMessage`. A broken coordinator must not stop all work, and must not go unnoticed. |
+| The connection breaks while `PreToolUse` asks, as when the daemon restarts | Connect again, start the daemon if needed, and ask again. Only the answer decides. |
+| `PreToolUse` cannot reach the ledger, or has no answer after 8 seconds | Let the call through and tell the user with `systemMessage`. A broken coordinator must not stop all work, and must not go unnoticed. |
 | Hook identity is missing or the ledger connection fails | The hook exits successfully without a blocking decision. The failure does not acknowledge the inbox. |
 | A push wake channel is unavailable | Leave unread deliveries intact for the next hook boundary or `catchup`; a failed push must not create a blocking hook response. |
 | `SessionEnd` or `Interrupt` finds no daemon | Do not start one solely for cleanup. Do not block the host lifecycle event. |

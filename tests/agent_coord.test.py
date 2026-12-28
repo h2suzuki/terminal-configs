@@ -54,6 +54,8 @@ Claim map (ID -> requirement):
   F5-6   F5 the owner survives a restart of the daemon; an unreachable daemon refuses nothing and
          tells the user
   F5-7   F5 a session that starts in somebody else's tree is told at once
+  F5-8   F5 a lost connection is made again and the check still counts; without an answer the
+         gate gives up before its host does, and the user is told
   F7-1   F7 a caller acts only as the session it registered on this connection (or by token)
   F7-2   4.3 the coordinator-issued token alone names and attaches its session; nothing else does
   F7-3   F7 unreachable daemon is diagnosed; no second ledger
@@ -2357,7 +2359,8 @@ class HookTest(HookFixture):
             self.assertIsNone(
                 self.hook("codex", "Interrupt", {**payload, "turn_id": "turn-two"})
             )
-        client.assert_called_once_with(autostart=False)
+        client.assert_called_once()
+        self.assertFalse(client.call_args.kwargs["autostart"])
 
     def queued_wake(self):
         self.hook(
@@ -3599,6 +3602,104 @@ class CheckoutTest(HookFixture):
         self.daemon.stop()
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIn("could not check", self.gate(a, self.repo))
+
+    def stand_in(self, serve_one: Any) -> None:
+        """Take the daemon's place on the socket: accept, and let serve_one end the connection."""
+        path = self.home / "coord.sock"
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(path))
+        listener.listen(8)
+
+        def loop() -> None:
+            while listener.fileno() >= 0:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with conn:
+                    serve_one(listener, conn)
+
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+
+        def end() -> None:
+            with contextlib.suppress(OSError):
+                listener.shutdown(socket.SHUT_RDWR)
+            listener.close()
+            thread.join(5)
+
+        self.addCleanup(end)
+
+    def test_f5_8_a_connection_that_breaks_is_made_again_and_the_check_still_counts(
+        self,
+    ):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        endings = {
+            "reset": lambda conn: conn.recv(1),
+            "end of file": lambda conn: conn.recv(65536),
+            "half a reply": lambda conn: (conn.recv(65536), conn.sendall(b'{"id"')),
+        }
+        for name, ending in endings.items():
+            with self.subTest(name):
+                self.daemon.stop()
+
+                def restart(listener, conn, ending=ending) -> None:
+                    ending(conn)
+                    listener.close()
+                    self.daemon.start()
+
+                self.stand_in(restart)
+                self.assertIn("is in use by another", self.gate(b, self.repo) or "")
+        self.assertIsNone(self.gate(a, self.repo))
+
+    def test_f5_8_a_daemon_that_closes_slowly_is_waited_for(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.repo)
+        self.daemon.stop()
+        lock = coord.acquire_singleton(self.home)
+        release = threading.Timer(1.5, os.close, (lock,))
+        release.start()
+        self.addCleanup(release.join)
+
+        def stop() -> None:
+            with (
+                contextlib.suppress(coord.CoordError),
+                contextlib.closing(self.daemon.client()) as client,
+            ):
+                client.call("shutdown")
+            wait_for(lambda: not (self.home / "coord.sock").exists())
+
+        self.addCleanup(stop)
+        with patch.dict(os.environ):
+            del os.environ["AGENT_COORD_NO_AUTOSTART"]
+            self.assertIn("is in use by another", self.gate(b, self.repo) or "")
+
+    def test_f5_8_the_user_is_told_when_the_time_is_up(self):
+        a = self.agent()
+        self.daemon.stop()
+        silent = threading.Event()
+        self.addCleanup(silent.set)
+        endings = {
+            "never answers": lambda listener, conn: silent.wait(20),
+            "breaks every time": lambda listener, conn: conn.recv(1),
+        }
+        for name, ending in endings.items():
+            with self.subTest(name), patch.object(coord, "GATE_WAIT", 0.5):
+                (self.home / "coord.sock").unlink(missing_ok=True)
+                self.stand_in(ending)
+                start = time.monotonic()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    told = self.gate(a, self.repo)
+                self.assertIn("could not check", told or "")
+                self.assertLess(time.monotonic() - start, 2)
+
+    def test_f5_8_the_gate_gives_up_before_its_host_does(self):
+        hooks = REPO_ROOT / "files/shared_plugins/agent-coord/hooks"
+        for name in ("claude-code.json", "codex.json"):
+            for entry in json.loads((hooks / name).read_text())["hooks"]["PreToolUse"]:
+                for hook in entry["hooks"]:
+                    self.assertLessEqual(coord.GATE_WAIT + 2, hook["timeout"])
 
     def test_f5_7_a_session_that_starts_in_a_taken_tree_is_told(self):
         a, b = self.agent(), self.agent()

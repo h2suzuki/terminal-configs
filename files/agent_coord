@@ -2660,21 +2660,31 @@ def spawn_daemon(home: Path) -> None:
         )
 
 
+DROPPED = -32051  # the connection broke after it was made; the call may have run
+GATE_WAIT = 8.0  # under the timeout of PreToolUse in hooks/*.json, or the host ends the hook unheard
+
+
 class Client:
     """Synchronous newline JSON-RPC client over the daemon's unix socket."""
 
-    def __init__(self, path: Path | None = None, autostart: bool = True):
+    def __init__(
+        self,
+        path: Path | None = None,
+        autostart: bool = True,
+        deadline: float = float("inf"),
+    ):
         self.path = path or sock_path()
+        self.deadline = deadline
         self.sock = self.connect(
             autostart and not os.environ.get("AGENT_COORD_NO_AUTOSTART")
         )
         self.file = self.sock.makefile("r", encoding="utf-8")
-        self.sock.settimeout(60)
+        self.sock.settimeout(min(60, max(0.1, deadline - time.monotonic())))
         self.counter = 0
 
     def connect(self, autostart: bool) -> socket.socket:
-        deadline = time.time() + 5
-        spawned = False
+        give_up = min(time.monotonic() + 5, self.deadline)
+        spawn_at = 0.0
         while True:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
@@ -2685,7 +2695,8 @@ class Client:
                 sock.close()
                 if not autostart:
                     raise CoordError(self.diagnose(error), -32050) from error
-                if not spawned:
+                # A daemon that is still closing holds the lock and defeats the one started here.
+                if time.monotonic() >= spawn_at:
                     try:
                         spawn_daemon(self.path.parent)
                     except OSError as spawn_error:
@@ -2693,8 +2704,8 @@ class Client:
                             f"cannot start daemon in {self.path.parent}: {spawn_error}",
                             -32050,
                         ) from spawn_error
-                    spawned = True
-                if time.time() > deadline:
+                    spawn_at = time.monotonic() + 1
+                if time.monotonic() > give_up:
                     raise CoordError(
                         self.diagnose(error) + " (autostart timed out)", -32050
                     ) from error
@@ -2717,10 +2728,17 @@ class Client:
             "method": method,
             "params": {k: v for k, v in params.items() if v is not None},
         }
-        self.sock.sendall(json_line(payload).encode())
-        line = self.file.readline()
-        if not line:
-            raise CoordError("coordinator closed the connection", -32050)
+        try:
+            self.sock.sendall(json_line(payload).encode())
+            line = self.file.readline()
+        except TimeoutError as error:
+            raise CoordError("coordinator does not answer", -32050) from error
+        except OSError as error:
+            raise CoordError(
+                f"coordinator broke the connection: {error}", DROPPED
+            ) from error
+        if not line.endswith("\n"):
+            raise CoordError("coordinator closed the connection", DROPPED)
         message = json.loads(line)
         if "error" in message:
             error = message["error"]
@@ -3111,22 +3129,24 @@ def hook_main(client_name: str, event: str, stdin: TextIO, stdout: TextIO) -> in
         adapter.hook_inbox(),
     )
     role = adapter.hook_role(event)
-    try:
-        # Interrupt is cleanup for a user-cancelled turn. An offline daemon has
-        # no live turn to clear, and starting one can outlast this hook's 3s cap.
-        client = Client(autostart=role != "end" and event != "Interrupt")
-    except CoordError as error:
-        print(f"agent_coord hook: {error}", file=sys.stderr)
-        if output := unchecked(role, error) or adapter.hook_silence(event):
-            stdout.write(json_line(output))
-        return 0
-    try:
-        output = hook_dispatch(client, adapter, identity, event, role, payload)
-    except CoordError as error:
-        output = unchecked(role, error) or adapter.hook_silence(event)
-        print(f"agent_coord hook: {error}", file=sys.stderr)
-    finally:
-        client.close()
+    deadline = time.monotonic() + GATE_WAIT if role == "gate" else float("inf")
+    while True:
+        try:
+            # Interrupt is cleanup for a user-cancelled turn. An offline daemon has
+            # no live turn to clear, and starting one can outlast this hook's 3s cap.
+            client = Client(
+                autostart=role != "end" and event != "Interrupt", deadline=deadline
+            )
+            with contextlib.closing(client):
+                output = hook_dispatch(client, adapter, identity, event, role, payload)
+        except CoordError as error:
+            # Only the gate asks again: it gives the same process the same answer twice.
+            if role == "gate" and error.code == DROPPED and time.monotonic() < deadline:
+                time.sleep(0.1)
+                continue
+            print(f"agent_coord hook: {error}", file=sys.stderr)
+            output = unchecked(role, error) or adapter.hook_silence(event)
+        break
     if output is not None:
         stdout.write(json_line(output))
     return 0
