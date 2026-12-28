@@ -22,7 +22,8 @@ Claim map (ID -> requirement):
   F2-6   F2 ack is not resolution: requests close only by resolve / cancel
   F2-7   2.1 a display name resolves among present sessions (connected or seen within PRESENCE_TTL)
   F2-8   2.1 all / project / repo reach present sessions only; peers list the same set
-  F3-1   F3 unread is announced once per unread range; heartbeats do not wake anyone
+  F3-1   F3 unread is announced once per unread range; heartbeats do not wake anyone. For Claude Code
+         each new event extends the range: it wakes even while an earlier one is not acked yet
   F3-2   F3 no self-notification: own broadcast, own resolve, own release never come back
   F3-3   F3 subscribers and wake pushes happen after commit, outside the lock; rollback pushes nothing
   F3-4   F3 notification state per delivery: pending / pushed / unavailable / pull, and ack removes it
@@ -1238,12 +1239,57 @@ class NotificationTest(Direct):
         self.assertEqual(message["type"], "user")
         self.assertEqual(message["message"]["role"], "user")
         self.assertIn("1 unread", message["message"]["content"])
-        self.call("a", "send", sid="a", to="repo", text="again")
+        self.call("b", "update", sid="cc-N-b", status="working")
+        self.co.wakes.put(True)
         time.sleep(0.3)
-        self.assertEqual(len(inbox.lines), 1)  # same unread range: one wake only
+        self.assertEqual(len(inbox.lines), 1)  # no new event: no second wake
         self.call("b", "ack", sid="cc-N-b", through=self.co.ledger.last_seq)
         self.call("a", "send", sid="a", to="repo", text="new range")
         self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2, timeout=10))
+
+    def test_f3_1_a_later_message_wakes_claude_code_before_the_first_is_acked(self):
+        """F3-1: a receiver acks after it has acted, so "stop, do not do that" arrives while the
+        first message is unacked; no hook reports it during the turn, only the wake does."""
+        inbox = self.claude_inbox("N-b")
+        self.join("a", self.repo)
+        self.call(
+            "b",
+            "join",
+            client="claude-code",
+            native_id="N-b",
+            cwd=str(self.wt),
+            inbox=str(inbox.path),
+        )
+        self.call("a", "send", sid="a", to="cc-N-b", text="do it")
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
+        self.call("b", "catchup", sid="cc-N-b")
+        self.call("a", "send", sid="a", to="cc-N-b", text="stop, do not do that")
+        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 2))
+        self.assertIn("2 unread", inbox.lines[1]["message"]["content"])
+        self.co.wakes.put(True)
+        time.sleep(0.3)
+        self.assertEqual(len(inbox.lines), 2)
+        self.assertEqual(self.call("b", "peek", sid="cc-N-b")["unread"], 2)
+
+    def test_f3_1_a_later_message_for_a_subagent_wakes_its_root_again(self):
+        """F3-1: a subagent hears of unread only through its root, so the same rule holds there,
+        and the root is not told again about a subagent that has nothing new."""
+        self.co.wakes.put(False)
+        self.co.waker.join(5)
+        self.join("a", self.repo)
+        first, second = self.join_subagents(2)
+        with patch.object(
+            coord.ADAPTERS["claude-code"], "wake", return_value=True
+        ) as wake:
+            self.call("a", "send", sid="a", to=first, text="do it")
+            self.call("a", "send", sid="a", to=second, text="you too")
+            self.co._wake_pending()
+            self.call("a", "send", sid="a", to=first, text="stop")
+            self.co._wake_pending()
+        self.assertEqual(wake.call_count, 2)
+        text = wake.call_args.args[1]
+        self.assertIn(f"2 unread event(s) for subagent {first}", text)
+        self.assertNotIn(second, text)
 
     def test_f3_5_only_the_sessions_own_hook_moves_its_inbox(self):
         """F3-5: a restarted client reports a new socket by native id; a token holder cannot redirect wakes."""

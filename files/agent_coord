@@ -1017,7 +1017,9 @@ class Ledger:
             notified_through = max(session["nudged"], session["stop_blocked_through"])
             rows = [r for r in rows if r["seq"] > notified_through]
         states = {r["state"] for r in rows}
-        if "pending" not in states or "pushed" in states:
+        # A running Codex turn hears of later events from its hooks; Claude Code only from this wake.
+        slot_taken = session["client"] == "codex" and "pushed" in states
+        if "pending" not in states or slot_taken:
             return None
         seqs = [r["seq"] for r in rows if r["state"] == "pending"]
         wake_text = self.unread_text(session, rows)
