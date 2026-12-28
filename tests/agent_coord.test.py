@@ -2092,8 +2092,8 @@ class HookTest(Fixture):
                 "SubagentStop",
                 "Stop",
                 "UserPromptSubmit",
-                "PostToolUse",
             },
+            "Claude Code hears of unread during a turn from the wake, not from a hook per tool",
         )
         for event in ("SessionEnd", "Interrupt"):
             self.assertLessEqual(codex[event][0]["hooks"][0]["timeout"], 3)

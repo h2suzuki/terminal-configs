@@ -84,8 +84,10 @@ that behavior changed; acceptance does not authorize asking for manual message r
   tools and from hooks. A session that was forced out must read and ack the
   notice before it can acquire that key again.
 - **Unread reach you two ways.** Claude Code and registered, idle Codex sessions
-  are woken through their own CLI's channel when a delivery arrives (once per unread
-  range). A running Codex turn receives unread at its next hook boundary and
+  are woken through their own CLI's channel when a delivery arrives. Claude Code gets
+  one wake per new event, also while an earlier one is unacked, and reads it between
+  tool calls when it is busy. Codex gets one per unread range: a running Codex turn
+  receives unread at its next hook boundary and
   never gets the same range queued behind that turn. Self deliveries,
   historical backfill, and open requests whose requester has already left remain
   readable through `catchup` but do not wake a model. A final message from a peer
@@ -98,8 +100,6 @@ that behavior changed; acceptance does not authorize asking for manual message r
   or nothing when the N seconds are up; never loop `catchup` by hand. The
   pattern is `catchup` -> act -> `ack` -> `wait` for the next one: an unread
   event you have already seen would otherwise make the wait return at once.
-  A Claude Code subagent gets its unread surfaced by the PostToolUse hook
-  anyway while it does other work.
 - **The daemon autostarts** for the MCP adapter and ordinary hooks; SessionEnd
   and Interrupt cleanup hooks do not start a stopped daemon. If a raw
   `agent_coord` CLI call reports it's unreachable, the message tells you to
@@ -108,7 +108,7 @@ that behavior changed; acceptance does not authorize asking for manual message r
   with their own member line, which their MCP calls pass. The `agent_coord` CLI
   in a subagent acts as the parent unless it passes `--as <sid>`; reach a parent
   or sibling subagent with SendMessage, not agent-coord. A delivery addressed to a child wakes the parent's inbox with a
-  relay note.
+  relay note, and no hook tells the child: relay it with SendMessage at once.
 
 When changing notification hooks or diagnosing wake/block failures, read the
 [hook and wake policy](references/hook-policy.md). It is the canonical reference

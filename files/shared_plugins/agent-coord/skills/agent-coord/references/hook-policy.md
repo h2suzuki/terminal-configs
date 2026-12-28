@@ -24,9 +24,10 @@ adapter from a client's other available features and from unverified candidates.
 - The per-recipient inbox is the source of truth. A wake or injected reminder
   only calls attention to unread events; neither marks an event as handled.
   Acknowledgement advances the recipient's cursor.
-- Deliver notifications while a session can still act: inject context at a
-  model-input or completed-tool boundary, and use the client's wake channel
-  when an idle session has no such boundary. Checks at these boundaries must
+- Deliver notifications while a session can still act: use the client's wake
+  channel where it reaches a running turn (Claude Code); elsewhere inject context
+  at a model-input or completed-tool boundary, and use the wake channel for an
+  idle session. Checks at these boundaries must
   return promptly and must not use a blocking decision to await a message.
 - A hook with no actionable unread events must not stop a prompt, tool, or
   turn. Agent-coord does not register `PreToolUse` and does not gate edits.
@@ -43,7 +44,7 @@ This inspection is not proof of a successful wake in every target session.
 | Recipient | Current agent-coord route | Status / boundary |
 |---|---|---|
 | Codex | `codex queue --thread <native-id> --message <reminder>` | External CLI queue; the daemon reserves one slot per unread range. An active turn uses hooks instead. |
-| Claude Code | The inbox socket its hooks report (`CLAUDE_CODE_MESSAGING_SOCKET`), no auth line | Not MCP Channels. The recipient's inbound controls still apply.[5] |
+| Claude Code | The inbox socket its hooks report (`CLAUDE_CODE_MESSAGING_SOCKET`), no auth line | Reaches idle and running turns, one wake per new event. Not MCP Channels. The recipient's inbound controls still apply.[5] |
 | Antigravity | `SessionStart` joins; `PreInvocation` injects unread context; `Stop` can continue once | Pull only: no working external idle-wake route has been established here. |
 
 The route depends on the **recipient**, not the sender. A Codex MCP `send`
@@ -71,11 +72,35 @@ parent's socket, so the coordinator stores it on the root session only.
 `wake()` writes one newline-delimited `type: user` message to the stored socket.
 No session registry is read.
 
+This wake is the only notice of a message during a running turn, so agent-coord
+registers no `PostToolUse` hook for Claude Code: a process after every tool call
+only repeated what the wake had told the model. "The receiving Claude reads the
+message between tool calls during an active turn. When the receiving session is
+idle, Claude Code starts a new turn with the message."[10] Checked 2026-12-28 on
+2.1.358 with that hook removed, in background sessions:
+
+- An idle session started a turn within 4 seconds, also for a second message while
+  the first was unacked.
+- A busy session got the first and the second message when the running tool call
+  ended, before its next one.
+- A message for a subagent reached the root, which relayed it with `SendMessage`;
+  the subagent got it 13 seconds after it was sent.
+
+Each new event wakes, not each unread range. A receiver acks after it has acted, so
+"stop, do not do that" comes while the first message is unacked. With one wake per
+range, a busy session heard of it only at `Stop`, and an idle one not at all.
+
+Two kinds of session do not get the wake: one that bypasses permission prompts holds
+it for approval (`UserPromptSubmit` and `Stop` still report the unread), and a
+`--bare` one binds no inbox.[10]
+
 A stored inbox keeps a root session present however long it stays silent:
 Claude Code itself lists a local session only while it binds an inbox socket.[9]
 A wake that finds no socket file, or no listener behind it, drops the inbox; the
 session then ages out on the one-hour silence TTL, as subagents and Codex and
 Antigravity sessions always do.
+No hook runs for a Claude Code subagent while it works, so only its own agent_coord
+calls count: after an hour without one, a message to it is stored but not relayed.
 
 The official documentation defines only the optional auth line, whose token
 `CLAUDE_CODE_MESSAGING_TOKEN` proves a message came from the session's own child
@@ -142,8 +167,9 @@ process still does not establish wake of the existing target session.
    left, self-sent events, historical backfill, and an open request whose sender
    has left. A departed peer's final message can still wake the recipient; its
    reminder says that no reply to that peer is needed.
-2. During an active turn, `UserPromptSubmit`, `PostToolUse`, or Antigravity
+2. During an active turn, `UserPromptSubmit`, Codex `PostToolUse`, or Antigravity
    `PreInvocation` adds an unread reminder at the next available boundary.
+   Claude Code reads its wake between tool calls instead.
    Codex `SessionStart` also restores unread context after compaction. A
    reminder includes the sequence range and tells the agent to `catchup` and
    `ack`; it does not copy the full message into the hook result.
@@ -151,8 +177,8 @@ process still does not establish wake of the existing target session.
    `codex queue --thread ... --message ...`. The queue is a wake channel, not a
    second inbox. A queued reminder occupies one slot until its prompt reaches
    `UserPromptSubmit`; newer unread events can be surfaced by that same prompt.
-   An active Codex turn is not queued behind itself. Claude Code receives a
-   wake through its session inbox socket. Antigravity has no push wake here and
+   An active Codex turn is not queued behind itself. Claude Code, idle or
+   running, receives a wake for each new event through its session inbox socket. Antigravity has no push wake here and
    reads at its registered hooks.
 4. The recipient reads the actual events with `catchup`, acts within its own
    permissions, then acknowledges the last handled sequence. `pending` and
@@ -224,7 +250,6 @@ blocking decision.
 | `SessionStart` | Adds context when a session starts.[2] | Join, report peers/unread count, and inject the member line (again on resume and compaction). Never block. |
 | `SubagentStart` | Fires when an Agent-tool subagent is spawned; payload names the child in `agent_id` and the parent in `session_id`.[2] | Join the child as `cc-<agent_id>` under its parent, report both, and inject the child's own member line. Never block. |
 | `UserPromptSubmit` | `decision: "block"` discards the prompt; `additionalContext` adds context without rejecting it.[2] | Add a reminder for new unread; do not reject the user's prompt. |
-| `PostToolUse` | Adds feedback or context after a tool completes.[2] | Surface new unread; never block the tool result. |
 | `Stop` | `decision: "block"` prevents stopping and gives Claude a reason to continue.[2] | Apply the one-continuation rule. Otherwise exit successfully without a decision. |
 | `SessionEnd` | Cannot prevent session termination. Its default timeout is 1.5 seconds; a plugin-provided hook timeout does not raise the overall budget.[2] | Leave the ledger without starting an offline daemon. Use the default timeout. |
 | `SubagentStop` | Can continue a child agent by returning `decision: "block"`.[2] | Leave the child session; never continue it for notification alone. |
@@ -277,3 +302,7 @@ blocking decision.
 9. Anthropic, *See which sessions Claude can reach*,
    <https://code.claude.com/docs/en/cross-session-messaging#see-which-sessions-claude-can-reach>.
    “A session appears only when it binds an inbox socket.”
+10. Anthropic, *Cross-session messaging*,
+   <https://code.claude.com/docs/en/cross-session-messaging>.
+   “The receiving session bypasses permission prompts: Claude Code holds each
+   message for your approval”; bare mode: “Claude Code doesn't bind the socket”.
