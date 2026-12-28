@@ -38,7 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 DB_SCHEMA_VERSION = 7
 # 2026-10-18: Codex 0.163.0 (with the env opt-in) and agy 1.4.2 both called tools over it.
 MCP_PROTOCOL_VERSION = "2026-07-28"
