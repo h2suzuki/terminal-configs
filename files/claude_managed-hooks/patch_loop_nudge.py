@@ -2,8 +2,9 @@
 """Nudge toward the design-before-patching skill when the git history of the file shows a run of growing fixes.
 
 PreToolUse on Write/Edit. Counts, never guesses at the edit itself: the commits of this file in the last
-14 days whose subject starts with a repairing verb. When the last two of them both added ten lines or more, the next one
-is the third of a run. Tells it once per session and file (additionalContext, no denial). Any error -> exit 0.
+14 days whose subject starts with a repairing verb. When each of the last two made the file at least ten lines
+longer (added minus removed), the next one is the third of a run. Tells it once per session and file
+(additionalContext, no denial). Any error -> exit 0.
 """
 
 from __future__ import annotations
