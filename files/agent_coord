@@ -2207,15 +2207,8 @@ class Ledger:
         for other, row in list(self.checkouts.items()):
             if other != path and row["proc"] == proc and agent in row["agents"]:
                 self._leave_checkout(other, agent)
-        row = self.checkouts.get(path)
-        if row is None:
-            row = self.checkouts[path] = {
-                "path": path,
-                "proc": proc,
-                "agents": [],
-                "sid": None,
-                "since": self.now(),
-            }
+        new = {"path": path, "proc": proc, "agents": [], "sid": None}
+        row = self.checkouts.setdefault(path, new | {"since": self.now()})
         # /clear gives the same process another session id.
         sid = row["sid"] if agent else p.get("sid")
         if agent not in row["agents"] or row["sid"] != sid:
