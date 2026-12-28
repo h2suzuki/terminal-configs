@@ -20,6 +20,7 @@ claude --bg '<1 行の依頼>' --model <モデル> --permission-mode dontAsk \
 
 - `claude --bg` はサンドボックスの除外コマンドなので、サンドボックスの外で利用者の認証のまま起動します。除外は単独のコマンドが先頭で一致したときだけ効きます。パイプ・リダイレクト・環境変数の前置きを付けると、サンドボックスの中で動き、`~/.claude/jobs` を作れずに失敗します。
 - Claude Code 2.1.283 (2026-09-27 確認) の `claude --bg` は、未信頼のフォルダでは「Workspace not trusted」で起動しません (2.1.280 では起動できました)。親フォルダの信頼も引き継ぎません。そこで、実験用リポジトリの hook は `--settings` で渡し、`--setting-sources user` でこのリポジトリの project と local の設定を外します。信頼の設定は変えません。
+- agent-coord は、1 つの作業ツリーを 1 つのセッションに限ります。`claude --bg` のセッションは起動した側とは別のセッションとして数えるので、このリポジトリを使っているセッションがほかにあると、Bash と編集が拒否されます (Claude Code 2.1.358、2026-12-28 確認)。`probe/.claude/settings.json` に `"enabledPlugins": {"agent-coord@terminal-configs": false}` を書いて外します。agent-coord 自体を試すときは、外したうえで、試す版を `--plugin-dir` で渡し、台帳の置き場所 (`AGENT_COORD_HOME`) も分けます。
 - 依頼の中のコミットは、単独の Bash 呼び出しの `cd <probe>` で実験用リポジトリへ移ってから、別の呼び出しで裸の `git commit ... -- <file>` と書きます。`--allowedTools` も `Bash(cd <probe>)` と `Bash(git commit --allow-empty *)` のように限ります。`git -C <probe> commit` は sandbox の除外に一致せず sandbox の中で走るので、配備済みの hook が止めます。`cd` を飛ばすとこのリポジトリにコミットできてしまうので、依頼には 2 つの呼び出しを順に書き、結果は実験用リポジトリとこのリポジトリの両方の `git log` で確かめます。
 - 同じ実験用リポジトリで何度もコミットさせるときは `--allow-empty` を付けます (`-- <file>` と一緒に使えます)。
 - `claude -p` はサンドボックスの中で動き、認証情報を読めずに「Not logged in」で止まるので、使いません。
@@ -28,7 +29,7 @@ claude --bg '<1 行の依頼>' --model <モデル> --permission-mode dontAsk \
 
 ## 3. 続けて操作する
 
-- 起動したセッションは、1 回の依頼を終えると待機します。次の依頼を SendMessage (宛先は ListAgents に出る名前) で送ると、そのセッションが起きて実行します。起動したセッションは agent-coord にも参加します。
+- 起動したセッションは、1 回の依頼を終えると待機します。次の依頼を SendMessage (宛先は ListAgents に出る名前) で送ると、そのセッションが起きて実行します。agent-coord を外していなければ、起動したセッションは agent-coord にも参加します。
 - セッションの一覧は `claude agents --json`、止めるのは `claude stop <id>` です。
 - コミットのような操作の場面は、SendMessage で続けて送らず、場面ごと (または場面の並びごと) に新しいセッションを起動して、最初の依頼で渡します。SendMessage で送った依頼でコミットしたセッションは、利用者の承認の無い依頼だったとして止まった状態 (blocked) になりました。
 
