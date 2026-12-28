@@ -125,9 +125,10 @@ starts in somebody else's tree, and an edit of a file there, are refused with
   run `agent_coord serve --daemon`.
 - **Claude Code subagents are child sessions** (`cc-<agent_id>`, parent recorded)
   with their own member line, which their MCP calls pass. The `agent_coord` CLI
-  in a subagent acts as the parent unless it passes `--as <sid>`; reach a parent
-  or sibling subagent with SendMessage, not agent-coord. A delivery addressed to a child wakes the parent's inbox with a
-  relay note, and no hook tells the child: relay it with SendMessage at once.
+  in a subagent acts as the main session unless it passes `--as <sid>`; reach a parent
+  or sibling subagent with SendMessage, not agent-coord. A child is told of its messages
+  by its own hooks: at its next command or edit, or else before it finishes. The parent
+  is told nothing and has nothing to relay.
 
 When changing notification hooks or diagnosing wake/block failures, read the
 [hook and wake policy](references/hook-policy.md). It is the canonical reference

@@ -39,7 +39,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 DB_SCHEMA_VERSION = 8
 # 2026-10-18: Codex 0.163.0 (with the env opt-in) and agy 1.4.2 both called tools over it.
 MCP_PROTOCOL_VERSION = "2026-07-28"
@@ -1079,7 +1079,7 @@ class Ledger:
         rows = self.deliveries.setdefault(sid, {})
         if seq in rows:
             return
-        pull = adapter_for(self.sessions[sid]["client"]).notify == "pull"
+        pull = self.capabilities(self.sessions[sid])["notify"] == "pull"
         row = {
             "sid": sid,
             "seq": seq,
@@ -1292,8 +1292,9 @@ class Ledger:
         return ("session", self.resolve_sid(target))
 
     def capabilities(self, session: Json) -> Json:
-        adapter = adapter_for(session["client"])
-        return {"notify": adapter.notify}
+        # Only the root of a Claude Code session has an inbox; a subagent's own hooks tell it.
+        child = session["client"] == "claude-code" and session.get("parent_sid")
+        return {"notify": "pull" if child else adapter_for(session["client"]).notify}
 
     def public(self, session: Json, connections: dict[str, str] | None = None) -> Json:
         ts = self.now()
@@ -1437,24 +1438,6 @@ class Ledger:
             chain.append(current)
             current = self.sessions.get(current.get("parent_sid") or "")
         return chain
-
-    def inbox_ancestor(self, session: Json) -> Json | None:
-        """The live root above a subagent: only a top-level session owns a wake channel."""
-        return next(
-            (a for a in self.ancestors(session) if not a.get("parent_sid")), None
-        )
-
-    def wake_owner(self, sid: str) -> str | None:
-        """The sid whose inbox a wake for sid reaches: itself, or for a Claude Code subagent its live root (None if gone)."""
-        session = self.sessions.get(sid)
-        if (
-            session is None
-            or session["client"] != "claude-code"
-            or not session.get("parent_sid")
-        ):
-            return sid
-        root = self.inbox_ancestor(session)
-        return root["sid"] if root else None
 
     def attach(self, conn: str, p: Json) -> Json:
         """Register this connection as an existing session, proven by native id, token, or a live ancestor's native id."""
@@ -2420,79 +2403,26 @@ class Coordinator:
                 sys.stderr.write(f"agent_coord wake: {error!r}\n")
 
     def _wake_pending(self) -> None:
-        """One push per recipient per pass: a subagent's delivery rides its root's push; Codex never groups."""
         with self.lock:
             targets = list(self.ledger.deliveries)
-        owners = self.transact(
-            lambda: {sid: self.ledger.wake_owner(sid) for sid in targets}
-        )
-        groups: dict[str | None, list[str]] = {}
-        for sid, owner in owners.items():
-            groups.setdefault(owner, []).append(sid)
-        for owner, sids in groups.items():
-            sids.sort(key=lambda sid: sid != owner)  # the owner's own unread leads
-            plans = [
-                plan
-                for sid in sids
-                if (plan := self.transact(lambda sid=sid: self.ledger.plan_wake(sid)))
-            ]
-            if not plans:
+        for sid in targets:
+            plan = self.transact(lambda sid=sid: self.ledger.plan_wake(sid))
+            if not plan:
                 continue
-            recipient = self.transact(
-                lambda owner=owner: self.ledger.sessions.get(owner or "")
-            )
-            ok = False
-            if recipient is not None:
-                adapter = adapter_for(recipient["client"])
-                ok = adapter.wake(recipient, self._wake_text(recipient, plans))
-                if not ok and adapter.gone(recipient):
-                    self.transact(
-                        lambda r=recipient: self.ledger.drop_inbox(r["sid"], r["inbox"])
-                    )
-            for plan in plans:
-                outcome = {
-                    "sid": plan["session"]["sid"],
-                    "seqs": plan["seqs"],
-                    "through": plan["through"],
-                    "state": "pushed" if ok else "unavailable",
-                }
-                self.transact(lambda o=outcome: self.ledger.mark_deliveries("", o))
-
-    @staticmethod
-    def _wake_text(recipient: Json, plans: list[Json]) -> str:
-        """The recipient's own unread, then its subagents' (a Claude Code subagent has no inbox): one relay note if
-        alone, else the unread lines (`- <sid> (<name>), catchup --as <sid>: ...`) under one header and one action."""
-        own = [p["text"] for p in plans if p["session"]["sid"] == recipient["sid"]]
-        # The unread is the subagent's, and the root's own catchup will not show it.
-        subs = [
-            (
-                s["sid"],
-                s["name"],
-                p["text"].replace("for this session", f"for subagent {s['sid']}"),
-            )
-            for p in plans
-            if (s := p["session"])["sid"] != recipient["sid"]
-        ]
-        if not subs:
-            return own[0]
-        if not own and len(subs) == 1:
-            sid, name, text = subs[0]
-            return (
-                f"[agent-coord] Delivery for your subagent {sid}"
-                f" ({name}): relay it with SendMessage if that agent is still"
-                f" running, or read it with catchup --as {sid}.\n{text}"
-            )
-        header = (
-            "[agent-coord] Deliveries for your subagents: relay each with SendMessage if"
-            " that agent is still running, or read and ack it with the --as shown."
-        )
-        lines = [
-            f"- {sid} ({name}), catchup --as {sid}: "
-            + text.removeprefix("[agent-coord] ").removesuffix(UNREAD_ACTION)
-            for sid, name, text in subs
-        ]
-        heads = [text.removesuffix(UNREAD_ACTION) for text in own]
-        return "\n".join([*heads, header, *lines, UNREAD_ACTION.lstrip()])
+            recipient = plan["session"]
+            adapter = adapter_for(recipient["client"])
+            ok = adapter.wake(recipient, plan["text"])
+            if not ok and adapter.gone(recipient):
+                self.transact(
+                    lambda r=recipient: self.ledger.drop_inbox(r["sid"], r["inbox"])
+                )
+            outcome = {
+                "sid": sid,
+                "seqs": plan["seqs"],
+                "through": plan["through"],
+                "state": "pushed" if ok else "unavailable",
+            }
+            self.transact(lambda o=outcome: self.ledger.mark_deliveries("", o))
 
 
 # ---------------------------------------------------------------- transport
@@ -3201,21 +3131,25 @@ def adopt_spawner(
     session: Json,
     root_sid: str | None,
     payload: Json,
-) -> None:
-    """Move a subagent under the agent that spawned it: its client records that only
-    after SubagentStart returns, so the session first joins under the root."""
+) -> str | None:
+    """Move a subagent under the agent that spawned it, and name that agent: its client records it
+    only after SubagentStart returns, so the session first joins under the root."""
     if not root_sid or session.get("parent_sid") != root_sid:
-        return
+        return None
     spawner = adapter.hook_spawn_parent(payload)
     if not spawner:
-        return
+        return None
     parent_sid = session_id_for(identity.client, spawner)
     if parent_sid == root_sid:
-        return
+        return None
     try:
         client.call("reparent", sid=session["sid"], parent_sid=parent_sid)
     except CoordError:
-        pass  # an unknown or departed spawner leaves the root in place
+        return None  # an unknown or departed spawner leaves the root in place
+    return parent_sid
+
+
+ANSWER_AGAIN = "Then give your complete final answer again: your caller may see only your last message."
 
 
 def hook_dispatch(
@@ -3229,6 +3163,8 @@ def hook_dispatch(
     sid = session_id_for(identity.client, str(identity.native_id))
     turn_id = payload.get("turn_id")
     turn_id = str(turn_id) if turn_id else None
+    # No wake reaches a Claude Code subagent: only the hooks of its own calls and stop can tell it.
+    no_inbox = adapter.name == "claude-code" and bool(payload.get("agent_id"))
     if role == "gate":
         if taken := tree_check(client, adapter, identity, payload, take=True):
             return adapter.hook_deny(
@@ -3237,20 +3173,25 @@ def hook_dispatch(
                 f" {adapter.own_tree} Reading files here is fine. The tree is free as soon as"
                 " that session ends or works in another tree.",
             )
-        return adapter.hook_silence(event)
+        if not no_inbox:
+            return adapter.hook_silence(event)
     if role == "end":
+        unknown = False
+        try:
+            client.call("attach", sid=sid, native_id=identity.native_id)
+            if no_inbox and (text := client.call("nudge", sid=sid)["text"]):
+                return adapter.hook_continue(event, f"{text} {ANSWER_AGAIN}")
+        except CoordError as error:
+            # Claude Code repeats SubagentStop with a fresh agent_id while a subagent is
+            # still running; a stop for a session nobody joined must record nothing.
+            unknown = error.code == -32001 and str(error).startswith("unknown session")
         proc, itself = adapter.agent_process()
         if proc and (payload.get("agent_id") or not itself):
             client.call(
                 "checkout_leave", proc=proc, agent=payload.get("agent_id") or sid
             )
-        try:
-            client.call("attach", sid=sid, native_id=identity.native_id)
-        except CoordError as error:
-            # Claude Code repeats SubagentStop with a fresh agent_id while a subagent is
-            # still running; a stop for a session nobody joined must record nothing.
-            if error.code == -32001 and str(error).startswith("unknown session"):
-                return adapter.hook_silence(event)
+        if unknown:
+            return adapter.hook_silence(event)
     parent_native = adapter.hook_parent_native(payload)
     parent_sid = None
     if parent_native:
@@ -3262,7 +3203,10 @@ def hook_dispatch(
         # The socket a subagent's hook sees is its parent's.
         identity = Identity(identity.client, identity.native_id, identity.cwd)
     if role == "start":
-        joined = ensure_session(client, identity, parent_sid=parent_sid)
+        # Claude Code names the root here, not the spawner that may be recorded already.
+        joined = ensure_session(
+            client, identity, parent_sid=parent_sid, claim_parent=not no_inbox
+        )
         if adapter.name == "codex":
             compact = event == "SessionStart" and payload.get("source") == "compact"
             client.call(
@@ -3275,7 +3219,7 @@ def hook_dispatch(
                 nudge = client.call("nudge", sid=sid)
                 if nudge.get("text"):
                     joined = {**joined, "compact_nudge": nudge["text"]}
-        context = joined_text(joined, sid)
+        context = joined_text(joined, sid, parent_sid)
         if taken := tree_check(client, adapter, identity, payload, take=False):
             context += (
                 f"\n[agent-coord] {taken} Commands and edits here will be refused."
@@ -3308,7 +3252,9 @@ def hook_dispatch(
     current = ensure_session(
         client, identity, parent_sid=parent_sid, claim_parent=False
     )
-    adopt_spawner(client, adapter, identity, current["session"], parent_sid, payload)
+    spawner = adopt_spawner(
+        client, adapter, identity, current["session"], parent_sid, payload
+    )
     if event == "Stop":
         stopped = client.call(
             "stop_nudge",
@@ -3354,9 +3300,12 @@ def hook_dispatch(
         activate_turn=auto_wake,
         turn_id=turn_id,
     )
+    told = [f"[agent-coord] Your parent is {spawner}."] if spawner else []
+    if nudge.get("text"):
+        told.append(nudge["text"])
     return (
-        adapter.hook_context(event, nudge["text"])
-        if nudge.get("text")
+        adapter.hook_context(event, "\n".join(told))
+        if told
         else adapter.hook_silence(event)
     )
 
@@ -3367,20 +3316,22 @@ def member_text(token: str) -> str:
     )
 
 
-def joined_text(joined: Json, sid: str) -> str:
+def joined_text(joined: Json, sid: str, root_sid: str | None = None) -> str:
     session = joined["session"]
     peers = ", ".join(p["name"] for p in joined.get("peers_same_project", [])) or "none"
-    parent = f" Parent: {session['parent_sid']}." if session.get("parent_sid") else ""
-    child_note = (
-        f" The `agent_coord` CLI acts as parent {session['parent_sid']} unless you pass"
-        f" --as {sid}; message your parent or sibling subagents with SendMessage,"
-        " not agent_coord."
-        if session.get("parent_sid") and session["client"] == "claude-code"
-        else ""
-    )
+    parent = f" Parent: {session['parent_sid']}" if session.get("parent_sid") else ""
+    child_note = ""
+    if parent and session["client"] == "claude-code":
+        # At SubagentStart Claude Code names only the session, not the agent that spawned this one.
+        if session["parent_sid"] == root_sid:
+            parent += ", unless your first command or edit names another"
+        child_note = (
+            f" The `agent_coord` CLI acts as {root_sid} unless you pass --as {sid};"
+            " message your parent or sibling subagents with SendMessage, not agent_coord."
+        )
     return (
         f"[agent-coord] joined as {sid} ({session['name']}). Same-project peers: {peers}."
-        f"{parent} Unread: {joined.get('unread', 0)}."
+        f"{parent and parent + '.'} Unread: {joined.get('unread', 0)}."
         " Tools: mcp agent_coord (send/catchup/acquire) or `agent_coord` CLI."
         f"{child_note}\n{member_text(session['token'])}"
     )

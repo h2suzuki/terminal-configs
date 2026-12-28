@@ -33,6 +33,9 @@ Claim map (ID -> requirement):
   F3-7   F3 a Claude Code root session is present while its inbox is live, however long it is
          silent; a wake that finds the socket gone drops the inbox; a subagent never holds its
          parent's inbox (subagents, Codex and Antigravity: silence TTL only)
+  F3-8   F3 a Claude Code subagent is told of its unread by its own hooks, once per range: before a
+         tool call that PreToolUse covers, or when it is about to finish; its parent is sent nothing
+         about it, and its caller still gets the complete answer
   F4-1   F4 acquire is atomic and exclusive; the conflict answer names owner, purpose, time
   F4-2   F4 release verifies owner and generation; a stale release never frees a newer grant
   F4-3   F4 leave marks held resources unconfirmed, never free; force needs a user action + reason
@@ -62,6 +65,8 @@ Claim map (ID -> requirement):
   F8-1   F8 hooks: Claude Code and Codex payloads / outputs; Antigravity payloads / outputs
   F8-2   F8 doctor separates CLI/MCP, host/sandbox and notification capability
   F8-3   F8 SessionEnd leaves the ledger, so a finished session stops being a name or a recipient
+  F8-4   F8 a subagent is told who its parent is: the root as long as the client names only the
+         session, and the spawner itself as soon as the client has recorded another one
   MCP-1  every tool call names its session by the member token it carries; a bad call never kills
          the adapter, and reserved arguments are stripped
   MCP-2  one adapter process serves each session by its own member; the spawn env, _meta and the
@@ -1288,26 +1293,6 @@ class NotificationTest(Direct):
         self.assertEqual(len(inbox.lines), 2)
         self.assertEqual(self.call("b", "peek", sid="cc-N-b")["unread"], 2)
 
-    def test_f3_1_a_later_message_for_a_subagent_wakes_its_root_again(self):
-        """F3-1: a subagent hears of unread only through its root, so the same rule holds there,
-        and the root is not told again about a subagent that has nothing new."""
-        self.co.wakes.put(False)
-        self.co.waker.join(5)
-        self.join("a", self.repo)
-        first, second = self.join_subagents(2)
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=True
-        ) as wake:
-            self.call("a", "send", sid="a", to=first, text="do it")
-            self.call("a", "send", sid="a", to=second, text="you too")
-            self.co._wake_pending()
-            self.call("a", "send", sid="a", to=first, text="stop")
-            self.co._wake_pending()
-        self.assertEqual(wake.call_count, 2)
-        text = wake.call_args.args[1]
-        self.assertIn(f"2 unread event(s) for subagent {first}", text)
-        self.assertNotIn(second, text)
-
     def test_f3_5_only_the_sessions_own_hook_moves_its_inbox(self):
         """F3-5: a restarted client reports a new socket by native id; a token holder cannot redirect wakes."""
         old, new = self.claude_inbox("N-old"), self.claude_inbox("N-new")
@@ -1384,134 +1369,6 @@ class NotificationTest(Direct):
         self.assertEqual(sum(sessions["cc-N-root"]["deliveries"].values()), 1)
         self.assertEqual(sessions["cc-child"]["deliveries"], {})
 
-    def test_f3_subagent_delivery_wakes_the_parents_inbox_with_a_relay_note(self):
-        """F3: a Claude Code subagent has no inbox of its own; a message to it wakes
-        its parent's inbox instead, prefixed with a relay note, and stays keyed to the
-        child's sid. If the parent has left, the delivery is unavailable."""
-        inbox = self.claude_inbox("N-root")
-        self.join("a", self.repo)
-        self.call(
-            "root",
-            "join",
-            client="claude-code",
-            native_id="N-root",
-            cwd=str(self.wt),
-            inbox=str(inbox.path),
-        )
-        self.call(
-            "spawn",
-            "join",
-            sid="cc-child",
-            client="claude-code",
-            native_id="agent-1",
-            cwd=str(self.wt),
-            parent_sid="cc-N-root",
-        )
-        self.call("a", "send", sid="a", to="cc-child", text="for the child")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
-        message = inbox.lines[0]["message"]["content"]
-        self.assertIn("Delivery for your subagent cc-child", message)
-        self.assertIn("SendMessage", message)
-        self.assertIn("catchup --as cc-child", message)
-        self.assertIn("1 unread event", message)
-        peeked = self.call("spawn", "peek", sid="cc-child")
-        self.assertEqual(peeked["deliveries"][0]["state"], "pushed")
-        self.call("spawn", "ack", sid="cc-child", through=peeked["last_seq"])
-
-        self.call("root", "leave", sid="cc-N-root")
-        self.call("a", "send", sid="a", to="cc-child", text="after parent left")
-        self.assertTrue(
-            wait_for(
-                lambda: (
-                    self.call("spawn", "peek", sid="cc-child")["deliveries"][-1][
-                        "state"
-                    ]
-                    == "unavailable"
-                )
-            )
-        )
-
-    def test_f3_nested_subagent_delivery_relays_through_the_root_inbox(self):
-        """F3: only the root session owns an inbox socket, so a delivery for a nested
-        subagent relays through it, naming the subagent the unread belongs to."""
-        inbox = self.claude_inbox("N-root")
-        self.join("a", self.repo)
-        self.call(
-            "root",
-            "join",
-            client="claude-code",
-            native_id="N-root",
-            cwd=str(self.wt),
-            inbox=str(inbox.path),
-        )
-        self.call(
-            "spawn",
-            "join",
-            sid="cc-child",
-            client="claude-code",
-            native_id="agent-1",
-            cwd=str(self.wt),
-            parent_sid="cc-N-root",
-        )
-        self.call(
-            "nested",
-            "join",
-            sid="cc-grandchild",
-            client="claude-code",
-            native_id="agent-2",
-            cwd=str(self.wt),
-            parent_sid="cc-child",
-        )
-        self.call("a", "send", sid="a", to="cc-grandchild", text="for the grandchild")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
-        message = inbox.lines[0]["message"]["content"]
-        self.assertIn("Delivery for your subagent cc-grandchild", message)
-        self.assertIn("catchup --as cc-grandchild", message)
-        self.assertIn("unread event(s) for subagent cc-grandchild", message)
-        self.assertNotIn("for this session", message)
-        self.assertEqual(
-            self.call("nested", "peek", sid="cc-grandchild")["deliveries"][0]["state"],
-            "pushed",
-        )
-
-    def test_f3_a_reparented_subagent_still_relays_through_the_root_inbox(self):
-        """F3: a nested subagent joins under the root and only later moves under the agent
-        that spawned it; the relay follows the chain as it stands, not as it was joined."""
-        inbox = self.claude_inbox("N-root")
-        self.join("a", self.repo)
-        self.call(
-            "root",
-            "join",
-            client="claude-code",
-            native_id="N-root",
-            cwd=str(self.wt),
-            inbox=str(inbox.path),
-        )
-        self.call(
-            "spawn",
-            "join",
-            sid="cc-child",
-            client="claude-code",
-            native_id="agent-1",
-            cwd=str(self.wt),
-            parent_sid="cc-N-root",
-        )
-        self.call(
-            "nested",
-            "join",
-            sid="cc-grandchild",
-            client="claude-code",
-            native_id="agent-2",
-            cwd=str(self.wt),
-            parent_sid="cc-N-root",
-        )
-        self.call("nested", "reparent", sid="cc-grandchild", parent_sid="cc-child")
-        self.call("a", "send", sid="a", to="cc-grandchild", text="for the grandchild")
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
-        message = inbox.lines[0]["message"]["content"]
-        self.assertIn("Delivery for your subagent cc-grandchild", message)
-        self.assertIn("catchup --as cc-grandchild", message)
-
     def join_subagents(self, count: int, inbox: InboxServer | None = None) -> list[str]:
         """A Claude Code root and `count` subagents, all in the worktree the tests broadcast to."""
         self.call(
@@ -1535,173 +1392,59 @@ class NotificationTest(Direct):
             )
         return sids
 
-    def delivery_states(self, *sids: str) -> list[str]:
-        """Latest delivery state per sid, peeking as the connection each one joined on."""
-        conns = {sid: f"spawn{sid.removeprefix('cc-child')}" for sid in sids}
-        conns["cc-N-root"] = "root"
-        return [
-            self.call(conns[sid], "peek", sid=sid)["deliveries"][-1]["state"]
-            for sid in sids
-        ]
-
-    def test_f3_a_broadcast_wakes_a_root_once_for_itself_and_all_its_subagents(self):
-        """F3: one wake per recipient. A root with several subagents gets its own unread
-        and one block per subagent in a single push, and every delivery is marked pushed."""
+    def test_f3_8_a_parent_is_sent_nothing_about_its_subagents(self):
+        """F3-8: a broadcast wakes the root for its own copy only; a message to a child or to a
+        grandchild wakes nobody and waits for that agent's own hooks."""
         self.co.wakes.put(False)
         self.co.waker.join(5)
         self.join("a", self.repo)
-        children = self.join_subagents(3)
-        self.call("a", "send", sid="a", to="repo", text="all hands")
+        first, second = self.join_subagents(2)
+        self.call("spawn1", "reparent", sid=second, parent_sid=first)
         with patch.object(
             coord.ADAPTERS["claude-code"], "wake", return_value=True
         ) as wake:
+            for child in (first, second):
+                self.call("a", "send", sid="a", to=child, text="just you")
+            self.co._wake_pending()
+            wake.assert_not_called()
+            self.call("a", "send", sid="a", to="repo", text="all hands")
             self.co._wake_pending()
         wake.assert_called_once()
         recipient, text = wake.call_args.args
         self.assertEqual(recipient["sid"], "cc-N-root")
-        self.assertTrue(text.startswith("[agent-coord]"), text)
-        self.assertIn("unread event(s) for this session", text)
-        for sid in children:
-            name = self.co.ledger.sessions[sid]["name"]
-            self.assertIn(f"{sid} ({name})", text)
-            self.assertIn(f"catchup --as {sid}", text)
-            self.assertIn(f"unread event(s) for subagent {sid}", text)
-        self.assertEqual(text.count("SendMessage"), 1)
-        self.assertEqual(text.count("then ack the last seq"), 1)
-        positions = [text.index(f"catchup --as {sid}") for sid in children]
-        self.assertEqual(positions, sorted(positions))
-        self.assertLess(text.index("for this session"), positions[0])
-        self.assertEqual(self.delivery_states("cc-N-root", *children), ["pushed"] * 4)
-
-    def test_f3_subagents_alone_are_woken_through_their_root_once(self):
-        """F3: when the root has nothing unread of its own, its subagents' deliveries
-        still share one push and none of them mentions the root's own unread."""
-        self.co.wakes.put(False)
-        self.co.waker.join(5)
-        self.join("a", self.repo)
-        children = self.join_subagents(3)
-        self.call("a", "send", sid="a", to="repo", text="all hands")
-        self.call("root", "ack", sid="cc-N-root", through=self.co.ledger.last_seq)
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=True
-        ) as wake:
-            self.co._wake_pending()
-        wake.assert_called_once()
-        recipient, text = wake.call_args.args
-        self.assertEqual(recipient["sid"], "cc-N-root")
-        self.assertNotIn("for this session", text)
-        for sid in children:
-            self.assertIn(f"catchup --as {sid}", text)
-        self.assertEqual(self.delivery_states(*children), ["pushed"] * 3)
-
-    def test_f3_a_lone_subagent_relay_keeps_its_single_delivery_text(self):
-        """F3: one delivery still reads exactly as a single relay note, with no group framing."""
-        self.co.wakes.put(False)
-        self.co.waker.join(5)
-        self.join("a", self.repo)
-        (child,) = self.join_subagents(1)
-        self.call("a", "send", sid="a", to=child, text="just you")
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=True
-        ) as wake:
-            self.co._wake_pending()
-        wake.assert_called_once()
-        name = self.co.ledger.sessions[child]["name"]
-        rows = self.co.ledger.wake_rows(self.co.ledger.sessions[child])
-        body = self.co.ledger.unread_text(self.co.ledger.sessions[child], rows)
+        self.assertIn("1 unread event(s) for this session", text)
+        self.assertNotIn("subagent", text)
         self.assertEqual(
-            wake.call_args.args[1],
-            f"[agent-coord] Delivery for your subagent {child} ({name}): relay it with"
-            f" SendMessage if that agent is still running, or read it with catchup --as"
-            f" {child}.\n" + body.replace("for this session", f"for subagent {child}"),
+            self.delivery_states("cc-N-root", first, second), ["pushed", "pull", "pull"]
         )
-
-    def test_f3_root_unread_leads_even_when_a_subagent_was_delivered_first(self):
-        """F3: the root's own unread heads the combined push; subagents follow in delivery order."""
-        self.co.wakes.put(False)
-        self.co.waker.join(5)
-        self.join("a", self.repo)
-        children = self.join_subagents(2)
-        self.call("a", "send", sid="a", to=children[1], text="early bird")
-        self.call("a", "send", sid="a", to="repo", text="all hands")
-        self.assertLess(
-            list(self.co.ledger.deliveries).index(children[1]),
-            list(self.co.ledger.deliveries).index("cc-N-root"),
-        )
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=True
-        ) as wake:
-            self.co._wake_pending()
-        wake.assert_called_once()
-        text = wake.call_args.args[1]
-        first_child, second_child = (text.index(f"catchup --as {s}") for s in children)
-        self.assertLess(text.index("for this session"), min(first_child, second_child))
-        self.assertLess(second_child, first_child)
-
-    def test_f3_a_failed_group_wake_marks_every_delivery_unavailable_and_retries_later(
-        self,
-    ):
-        """F3: one failed push fails every delivery it carried; the next event wakes the group again."""
-        self.co.wakes.put(False)
-        self.co.waker.join(5)
-        self.join("a", self.repo)
-        children = self.join_subagents(3)
-        self.call("a", "send", sid="a", to="repo", text="first")
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=False
-        ) as wake:
-            self.co._wake_pending()
-        wake.assert_called_once()
+        caps = {
+            s["sid"]: s["capabilities"]["notify"]
+            for s in self.call("", "status")["sessions"]
+        }
         self.assertEqual(
-            self.delivery_states("cc-N-root", *children), ["unavailable"] * 4
+            (caps["cc-N-root"], caps[first], caps[second]), ("push", "pull", "pull")
         )
 
-        self.call("a", "send", sid="a", to="repo", text="second")
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=True
-        ) as wake:
-            self.co._wake_pending()
-        wake.assert_called_once()
-        self.assertEqual(self.delivery_states("cc-N-root", *children), ["pushed"] * 4)
-
-    def test_f3_subagents_of_a_departed_root_are_all_unavailable_without_a_push(self):
-        """F3: with no live root to relay through, no push is attempted and each delivery is unavailable."""
+    def test_f3_4_the_next_event_makes_up_for_a_failed_wake(self):
         self.co.wakes.put(False)
         self.co.waker.join(5)
         self.join("a", self.repo)
-        children = self.join_subagents(2)
-        self.call("root", "leave", sid="cc-N-root")
-        self.call("a", "send", sid="a", to="repo", text="nobody home")
-        with patch.object(
-            coord.ADAPTERS["claude-code"], "wake", return_value=True
-        ) as wake:
-            self.co._wake_pending()
-        wake.assert_not_called()
-        self.assertEqual(self.delivery_states(*children), ["unavailable"] * 2)
+        self.join_subagents(0)
+        for reached, state in ((False, "unavailable"), (True, "pushed")):
+            self.call("a", "send", sid="a", to="cc-N-root", text="hello")
+            with patch.object(
+                coord.ADAPTERS["claude-code"], "wake", return_value=reached
+            ) as wake:
+                self.co._wake_pending()
+            wake.assert_called_once()
+            self.assertEqual(self.delivery_states("cc-N-root"), [state])
+        self.assertIn("2 unread event(s)", wake.call_args.args[1])
 
-    def test_f3_a_root_inbox_socket_receives_one_message_for_the_whole_family(self):
-        """F3: end to end through the inbox socket, one broadcast is one injected user message."""
-        self.co.wakes.put(False)
-        self.co.waker.join(5)
-        inbox = self.claude_inbox("N-root")
-        self.join("a", self.repo)
-        children = self.join_subagents(3, inbox)
-        self.call("a", "send", sid="a", to="repo", text="all hands")
-        self.co._wake_pending()
-        self.assertTrue(wait_for(lambda: len(inbox.lines) >= 1))
-        time.sleep(0.3)  # a second message, if any, would land by now
-        self.assertEqual(len(inbox.lines), 1)
-        content = inbox.lines[0]["message"]["content"]
-        for sid in children:
-            self.assertIn(f"catchup --as {sid}", content)
-        self.assertEqual(self.delivery_states("cc-N-root", *children), ["pushed"] * 4)
-
-    def test_f3_a_codex_wake_stays_signed_and_separate_from_a_claude_root_group(self):
-        """F3: only Claude Code relays merge; a Codex prompt keeps its own signed push."""
+    def test_f3_6_a_broadcast_wakes_codex_and_claude_code_each_in_its_own_form(self):
         self.co.wakes.put(False)
         self.co.waker.join(5)
         self.join("a", self.repo)
-        children = self.join_subagents(2)
+        self.join_subagents(0)
         self.call("cx", "join", client="codex", native_id="T-1", cwd=str(self.wt))
         self.call("a", "send", sid="a", to="repo", text="all hands")
         with (
@@ -1713,10 +1456,17 @@ class NotificationTest(Direct):
             self.co._wake_pending()
         claude.assert_called_once()
         codex.assert_called_once()
-        signed = codex.call_args.args[1]
-        self.assertTrue(signed.startswith("[agent-coord wake v1 "), signed)
-        self.assertNotIn("subagent", signed)
-        self.assertIn("catchup --as " + children[0], claude.call_args.args[1])
+        self.assertTrue(codex.call_args.args[1].startswith("[agent-coord wake v1 "))
+        self.assertTrue(claude.call_args.args[1].startswith("[agent-coord] 1 unread"))
+
+    def delivery_states(self, *sids: str) -> list[str]:
+        """Latest delivery state per sid, peeking as the connection each one joined on."""
+        conns = {sid: f"spawn{sid.removeprefix('cc-child')}" for sid in sids}
+        conns["cc-N-root"] = "root"
+        return [
+            self.call(conns[sid], "peek", sid=sid)["deliveries"][-1]["state"]
+            for sid in sids
+        ]
 
     def test_f3_6_codex_is_woken_with_codex_queue_and_antigravity_is_pull_only(self):
         self.join("a", self.repo)
@@ -2097,6 +1847,12 @@ class HookFixture(Fixture):
         self.assertEqual(rc, 0)
         return json.loads(out.getvalue()) if out.getvalue().strip() else None
 
+    def peer_posts(self, text: str) -> None:
+        peer = self.daemon.client()
+        self.addCleanup(peer.close)
+        peer.call("join", sid="p", client="test", cwd=str(self.repo), native_id="p")
+        peer.call("send", sid="p", to="repo", text=text)
+
 
 class HookTest(HookFixture):
     def test_codex_and_claude_hook_manifests_match_the_registered_roles(self):
@@ -2156,12 +1912,6 @@ class HookTest(HookFixture):
             rc = coord.hook_main("codex", event, io.StringIO(json.dumps(payload)), out)
         self.assertEqual(rc, 0)
         return json.loads(out.getvalue()) if out.getvalue().strip() else None
-
-    def peer_posts(self, text: str) -> None:
-        peer = self.daemon.client()
-        self.addCleanup(peer.close)
-        peer.call("join", sid="p", client="test", cwd=str(self.repo), native_id="p")
-        peer.call("send", sid="p", to="repo", text=text)
 
     def test_codex_plugin_keeps_the_explicit_trusted_hook_path(self):
         plugin = REPO_ROOT / "files" / "shared_plugins" / "agent-coord"
@@ -2971,8 +2721,10 @@ class HookTest(HookFixture):
         )
         context = started["hookSpecificOutput"]["additionalContext"]
         self.assertIn("joined as cc-child-1", context)
-        self.assertIn("Parent: cc-root", context)
-        self.assertIn("--as cc-child-1", context)
+        self.assertIn(
+            "Parent: cc-root, unless your first command or edit names another", context
+        )
+        self.assertIn("acts as cc-root unless you pass --as cc-child-1", context)
         self.assertNotIn(
             'as="', context
         )  # MCP calls carry the child's own member instead
@@ -2982,8 +2734,8 @@ class HookTest(HookFixture):
         me.call("attach", sid="cc-root", native_id="root")
         self.assertEqual(me.call("peek", sid="cc-root")["last_seq"], seq)
 
-    def test_f8_claude_post_tool_use_routes_by_agent_id(self):
-        """F8: PostToolUse carrying agent_id surfaces the child's unread, not the
+    def test_f8_claude_pre_tool_use_routes_by_agent_id(self):
+        """F8: PreToolUse carrying agent_id surfaces the child's unread, not the
         parent's; the same hook without agent_id surfaces the parent's."""
         self.hook(
             "claude-code", "SessionStart", {"session_id": "root", "cwd": str(self.wt)}
@@ -2998,12 +2750,12 @@ class HookTest(HookFixture):
         peer.call("join", sid="p", client="test", cwd=str(self.wt), native_id="p")
         peer.call("send", sid="p", to="cc-child-1", text="for the child")
         for_parent = self.hook(
-            "claude-code", "PostToolUse", {"session_id": "root", "cwd": str(self.wt)}
+            "claude-code", "PreToolUse", {"session_id": "root", "cwd": str(self.wt)}
         )
         self.assertIsNone(for_parent)
         for_child = self.hook(
             "claude-code",
-            "PostToolUse",
+            "PreToolUse",
             {"session_id": "root", "agent_id": "child-1", "cwd": str(self.wt)},
         )
         self.assertIn("1 unread", for_child["hookSpecificOutput"]["additionalContext"])
@@ -3030,12 +2782,12 @@ class HookTest(HookFixture):
         self.assertIsNotNone(sessions["cc-child-1"]["left_at"])
         self.assertIsNone(sessions["cc-root"]["left_at"])
 
-    def test_f8_claude_post_tool_use_first_joins_both_parent_and_child(self):
-        """F8: a PostToolUse carrying agent_id as the very first hook of a session
+    def test_f8_claude_pre_tool_use_first_joins_both_parent_and_child(self):
+        """F8: a PreToolUse carrying agent_id as the very first hook of a session
         still joins the parent and the child, with the right parent_sid."""
         surfaced = self.hook(
             "claude-code",
-            "PostToolUse",
+            "PreToolUse",
             {"session_id": "root", "agent_id": "child-1", "cwd": str(self.wt)},
         )
         self.assertIsNone(surfaced)
@@ -3108,6 +2860,55 @@ class HookTest(HookFixture):
         self.addCleanup(me.close)
         return {s["sid"]: s.get("parent_sid") for s in me.call("status")["sessions"]}
 
+    def send_to(self, sid: str, text: str) -> None:
+        peer = self.daemon.client()
+        self.addCleanup(peer.close)
+        peer.call("join", sid="p", client="test", cwd=str(self.wt), native_id="p")
+        peer.call("send", sid="p", to=sid, text=text)
+
+    def left(self, sid: str) -> bool:
+        me = self.daemon.client()
+        self.addCleanup(me.close)
+        sessions = {s["sid"]: s for s in me.call("status")["sessions"]}
+        return sessions[sid]["left_at"] is not None
+
+    def test_f3_8_a_subagent_that_uses_no_tool_hears_of_it_before_it_finishes(self):
+        """F3-8: SubagentStop continues the child once for unread it was not told of, and asks for
+        the whole answer again, because the caller gets only the last message."""
+        self.start_root_and_child()
+        self.send_to("cc-child-1", "stop, do not do that")
+        held = self.subagent_hook("SubagentStop", "child-1")
+        self.assertEqual(held["decision"], "block")
+        self.assertIn("1 unread event(s)", held["reason"])
+        self.assertIn("complete final answer", held["reason"])
+        self.assertFalse(self.left("cc-child-1"))
+        self.assertIsNone(self.subagent_hook("SubagentStop", "child-1"))
+        self.assertTrue(self.left("cc-child-1"))
+
+    def test_f3_8_what_a_tool_call_told_does_not_hold_the_subagent_at_its_end(self):
+        """F3-8: once per range over both hooks; only an event that came later holds it again."""
+        self.start_root_and_child()
+        self.send_to("cc-child-1", "one")
+        self.assertIsNotNone(self.subagent_hook("PreToolUse", "child-1"))
+        self.assertIsNone(self.subagent_hook("PreToolUse", "child-1"))
+        self.send_to("cc-child-1", "two")
+        self.assertIn(
+            "2 unread", self.subagent_hook("SubagentStop", "child-1")["reason"]
+        )
+        self.assertIsNone(self.subagent_hook("SubagentStop", "child-1"))
+        self.assertTrue(self.left("cc-child-1"))
+
+    def test_f3_8_the_main_agent_hears_nothing_from_its_tool_calls(self):
+        """F3-8: its wake reaches a running turn, so PreToolUse adds nothing for it."""
+        self.start_root_and_child()
+        self.send_to("cc-root", "for the root")
+        root = {"session_id": "root", "cwd": str(self.wt)}
+        self.assertIsNone(self.hook_without_error("claude-code", "PreToolUse", root))
+        self.assertIsNone(self.subagent_hook("PreToolUse", "child-1"))
+        self.assertIsNotNone(
+            self.hook_without_error("claude-code", "UserPromptSubmit", root)
+        )
+
     def test_f8_claude_phantom_subagent_stop_joins_nothing(self):
         """F8: Claude Code repeats SubagentStop with a fresh agent_id while a subagent is
         still running; a stop for a sid the ledger never saw must record nothing at all."""
@@ -3144,7 +2945,9 @@ class HookTest(HookFixture):
         context = self.start_grandchild()["hookSpecificOutput"]["additionalContext"]
         self.assertLess(time.monotonic() - began, 0.3)
         self.assertIn("joined as cc-grandchild-1", context)
-        self.assertIn("Parent: cc-root", context)
+        self.assertIn(
+            "Parent: cc-root, unless your first command or edit names another", context
+        )
         subagents = self.tmp / "projects" / "root" / "subagents"
         self.assertFalse((subagents / "agent-grandchild-1.meta.json").exists())
 
@@ -3159,15 +2962,34 @@ class HookTest(HookFixture):
         peer.call("send", sid="p", to="cc-grandchild-1", text="for the grandchild")
 
         self.write_agent_meta("root", "grandchild-1", "child-1")
-        surfaced = self.subagent_hook("PostToolUse")
-        self.assertIn(
-            "1 unread event(s)", surfaced["hookSpecificOutput"]["additionalContext"]
-        )
+        told = self.subagent_hook("PreToolUse")["hookSpecificOutput"][
+            "additionalContext"
+        ]
+        self.assertIn("Your parent is cc-child-1", told)
+        self.assertIn("1 unread event(s)", told)
         parents = self.parents()
         self.assertEqual(parents["cc-grandchild-1"], "cc-child-1")
         self.assertEqual(parents["cc-child-1"], "cc-root")
-        self.assertIsNone(self.subagent_hook("PostToolUse"))
+        self.assertIsNone(self.subagent_hook("PreToolUse"))
         self.assertEqual(self.parents()["cc-grandchild-1"], "cc-child-1")
+
+    def test_f8_4_a_nested_subagent_that_starts_again_keeps_its_parent(self):
+        """F8-4: SubagentStart names only the session, so it must not claim the root for an agent
+        whose spawner is already recorded, whether that agent is still there or had left."""
+        self.start_root_and_child()
+        self.start_grandchild()
+        self.write_agent_meta("root", "grandchild-1", "child-1")
+        self.subagent_hook("PreToolUse")
+        for stop_first in (False, True):
+            with self.subTest(stop_first=stop_first):
+                if stop_first:
+                    self.assertIsNone(self.subagent_hook("SubagentStop"))
+                    self.assertTrue(self.left("cc-grandchild-1"))
+                again = self.subagent_hook("SubagentStart")
+                context = again["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("Parent: cc-child-1. ", context)
+                self.assertIn("acts as cc-root unless", context)
+                self.assertFalse(self.left("cc-grandchild-1"))
 
     def test_f8_claude_reparented_subagent_still_nudges_and_leaves(self):
         """F8: every later hook still carries the root in session_id; a re-parented
@@ -3175,13 +2997,13 @@ class HookTest(HookFixture):
         self.start_root_and_child()
         self.start_grandchild()
         self.write_agent_meta("root", "grandchild-1", "child-1")
-        self.subagent_hook("PostToolUse")
+        self.subagent_hook("PreToolUse")
         peer = self.daemon.client()
         self.addCleanup(peer.close)
         peer.call("join", sid="p", client="test", cwd=str(self.wt), native_id="p")
         peer.call("send", sid="p", to="cc-grandchild-1", text="second delivery")
 
-        surfaced = self.subagent_hook("PostToolUse")
+        surfaced = self.subagent_hook("PreToolUse")
         self.assertIn(
             "1 unread event(s)", surfaced["hookSpecificOutput"]["additionalContext"]
         )
@@ -3233,8 +3055,8 @@ class HookTest(HookFixture):
             {"session_id": "root", "agent_id": "child-1", "cwd": str(self.wt)},
         )
 
-        self.assertIsNone(self.subagent_hook("PostToolUse", "grandchild-1"))
-        self.assertIsNone(self.subagent_hook("PostToolUse", "grandchild-2"))
+        self.assertIsNone(self.subagent_hook("PreToolUse", "grandchild-1"))
+        self.assertIsNone(self.subagent_hook("PreToolUse", "grandchild-2"))
         parents = self.parents()
         self.assertEqual(parents["cc-grandchild-1"], "cc-root")
         self.assertEqual(parents["cc-grandchild-2"], "cc-root")
@@ -3507,6 +3329,19 @@ class CheckoutTest(HookFixture):
         self.assertIsNotNone(self.gate(b, self.wt))
         self.gate(a, self.repo, event="SubagentStop", agent_id="sub")
         self.assertIsNotNone(self.gate(b, self.repo))
+        self.assertIsNone(self.gate(b, self.wt))
+
+    def test_f5_3_a_subagent_that_goes_on_after_its_stop_keeps_its_tree(self):
+        a, b = self.agent(), self.agent()
+        self.gate(a, self.wt, session="one", agent_id="sub")
+        self.peer_posts("wait")
+        stop = {"session_id": "one", "agent_id": "sub", "cwd": str(self.wt)}
+        with patch.dict(os.environ, {"CLAUDE_PID": str(a.pid)}):
+            self.assertEqual(
+                self.hook("claude-code", "SubagentStop", stop)["decision"], "block"
+            )
+            self.assertIsNotNone(self.gate(b, self.wt))
+            self.assertIsNone(self.hook("claude-code", "SubagentStop", stop))
         self.assertIsNone(self.gate(b, self.wt))
 
     def test_f5_3_a_nested_claude_belongs_to_the_session_that_runs_it(self):
