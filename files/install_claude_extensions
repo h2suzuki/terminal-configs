@@ -216,6 +216,9 @@ run claude plugin install pyright-lsp@claude-plugins-official
 run claude plugin install security-guidance@claude-plugins-official
 run claude plugin disable security-guidance@claude-plugins-official
 
+# The base setup deploys this skill; the copy from claude.ai is for cloud sessions (fails if not synced)
+claude plugin disable design-before-patching@synced
+
 # Agent-browser
 run CI=1 npm install -g agent-browser
 run agent-browser install --with-deps
