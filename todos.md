@@ -52,10 +52,7 @@ Claude Code 2.1.148 以降 "court" とうい文字列が混入し Tool Call が�
 
 session を跨いで引き継ぐ未完了作業の概要。詳細は last-session-handoff.md の同名節、経緯は git 履歴。
 
-- claude_md_lint の -p 化の実機確認 — 再開点: キャッシュが外れるプロジェクトで新しいセッションを起動して結果を見る
 - codex_delegation_gate の SAFE_CLI に remote-control を足す件 — 再開点: 提案中、足すかをユーザーが決める
-- auto-mode-denial-recovery skill の追随 — 再開点: 今の権限の公式文書と食い違う記述を直す (小)
-- 一次ソース確認 nudge の効果判定 — 再開点: 2026-10-10 に claude_unverified_claims を実行
 - agent_coord の 2 環境疎通 — 再開点: session 間の send/catchup/ack と resource transfer→accept を Codex と試す (完了したかは未確認)
 - lessons-learned repo の public / private 分離 — 再開点: 別マシンで branch wip/lessons-learned-split を探す (保留)
 - report-in-plain-words skill の仕上げ — 再開点: 上と同じ branch 待ち (保留)
