@@ -16,7 +16,3 @@ when_to_use: TRIGGER when about to issue a judgment ("〜すべき" / "〜が良
   - 例: PostTool hook 後、 tool が 1 回動作と想定したが 2 回動作した。 tool は idempotent だから大丈夫、 で済ませず、 どんなメカニズムで差が生じて、 設計文書にどう影響があるのか、 原因究明と恒久対策を立案する。
 
 - **目前の課題への回避・省略・後回しを忌避し立ち向かう**: ユーザーに回避・省略・後回しを提案するのは怠惰とみなす。 ただし、 ユーザーが回避・省略・後回しを明示的に許容した場合は除く。
-
-## Related
-
-- **Legacy:** org CLAUDE.md 判断の心構え より (bullets 1-3)

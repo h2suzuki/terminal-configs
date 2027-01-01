@@ -158,4 +158,3 @@ skill 機能上 path-matching の対象として扱う path 言及は citation �
 ## Related
 
 - `verify-before-claim` — operating principle 「facts → code → inference」 の primary home。 本 skill 「Restrict LLM API call use cases」 はその 2 段目 (codify) の code-authoring 具体化
-- **Legacy:** org CLAUDE.md §token 効率 (sub-bullets), §計画と遂行 (改造/新規実装 mode 詳細), §開発 a. コーディング (全体 6 項目) より

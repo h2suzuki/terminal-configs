@@ -43,4 +43,3 @@ reassurance の反復 / guard の列挙 / safety claim の volume push で 「�
 - `report-by-evidence` — 判定 / 推奨 / 影響評価 を発話する前に公式情報 / コード / 文書を読み根拠を示す。 本 skill の 「実機構の中立提示」 と補完
 - `verify-before-claim` — positive assertion 前の verify。 本 skill の 「結論は実態の上に立ち上がる」 と精神同根
 - `verbalize-before-action` — 判断 / 推奨を発話前に self-rebut
-- **Legacy:** user memory `feedback_illuminate_dont_reassure.md` (2026-05-18 起票、 ユーザーの性格の癖) より昇格

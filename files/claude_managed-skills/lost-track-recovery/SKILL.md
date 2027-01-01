@@ -26,7 +26,3 @@ Claude が lost track 状態 (現状を 1 文で restate しようとして desc
 4. **再開**: restate できたら作業を再開する。
 
 5. **中断する場合**: 現在の作業を脇に置いて別作業へ切り替える場合は、 中断することをその経緯と共に mytask に必ず登録する。 再開したら、 この項目は `completed` で閉じて良い。
-
-## Related
-
-- **Legacy:** org CLAUDE.md ワークフローの統制 § 1. 計画と遂行 より (lost track 復旧 bullet)

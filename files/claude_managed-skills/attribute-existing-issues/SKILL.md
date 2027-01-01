@@ -37,4 +37,3 @@ persisted text (commit message / memory entry / doc / SKILL.md / CLAUDE.md) で�
 
 - `verify-before-claim` — positive self-verification claim も同じ session-境界 虚偽 risk
 - `report-by-evidence` — 判定 / 推奨を発話する前に根拠を示す。 本 skill の 「私の判断は X、 根拠は Y (出典 Z)」 と補完
-- **Legacy:** user memory `feedback_honest_commit_attribution.md` (2026-05-25 起票) より昇格

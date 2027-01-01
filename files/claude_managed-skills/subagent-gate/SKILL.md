@@ -48,5 +48,4 @@ subagent は親に設定された advisor (この環境では Fable) を引き�
 
 ## Related
 
-- **Legacy:** org CLAUDE.md ワークフローの統制 § 4. サブエージェント より
 - **Hook 補助:** mechanical proxy 判定は `subagent_gate_warn.py` (PreToolUse:^(Task|Agent)$) / `subagent_gate_suggest.py` (UserPromptSubmit) が補助し、 `subagent_model_gate.py` (PreToolUse:^(Task|Agent)$) が `model` 未指定の spawn を deny する。 hook reminder を見たら本 skill 5 条件 (a-e) のいずれが該当か verbalize する。

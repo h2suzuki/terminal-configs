@@ -56,7 +56,3 @@ push 以外の rule-compliance meta-announce (「省略しません」「触り�
 - 悪い: 1 つの変更を細かく 5 commit に分ける (粒度過剰)
 - 悪い: 複数テーマを silent に 1 commit にまとめる (メッセージで明記しない)
 - 悪い: `git reset --hard` を permission なしで実行
-
-## Related
-
-- **Legacy:** user CLAUDE.md「コミット・PUSH運用」 より

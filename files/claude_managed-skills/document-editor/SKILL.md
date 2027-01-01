@@ -58,4 +58,3 @@ fork 内で **対象 file を直接 Edit/Write** して書き戻す。 main sess
 ## Related
 
 - **inline (fork なし) 適用**: 小さい edit、 1-4 行コードコメント、 1-2 行修正は、 main session の Claude が本 skill の 4-step discipline を verbalize して direct に適用する。 fork の overhead に見合わない場合の fallback。
-- **Legacy:** org CLAUDE.md 文章執筆の自己レビュー より

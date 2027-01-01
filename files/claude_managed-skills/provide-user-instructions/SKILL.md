@@ -42,4 +42,3 @@ patch-handoff モデルでは host 側 cp / git 等の手動実行が頻繁に�
 ## Related
 
 - `document-editor`: 永続 artifact の編集規律。 本 skill は chat 内で user に出すコマンドが対象 (orthogonal)
-- **Legacy:** user memory `feedback_user_actionable_commands_copy_pasteable.md` (2026-05-23 起票) より昇格

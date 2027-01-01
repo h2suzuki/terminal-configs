@@ -20,7 +20,3 @@ when_to_use: TRIGGER when about to apply a known rule / past experience to curre
 
 - **Overapplied**: skill 要件 (SKILL.md 形式の制約) を agent (subagent 起動時のシステムプロンプト) に適用する。 production の retry 設計 (idempotency / backoff) を Claude Code 作業手順 (人間との対話) に適用する。
 - **Underapplied**: ある rule が 「LLM が判断・提案を出すとき」 を trigger としているのに、 自分が判断を述べる場面で 「これは判断じゃなくて報告だから」 と恣意的に発火を抑止する。
-
-## Related
-
-- **Legacy:** org CLAUDE.md 判断の心構え より (bullet 4)
