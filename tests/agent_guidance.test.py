@@ -1,9 +1,13 @@
 """Keep shared instructions identical and client-specific differences explicit."""
 
+import re
+import subprocess
 import unittest
 from pathlib import Path
 
-FILES = Path(__file__).resolve().parents[1] / "files"
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ROOT / "files"
+PERSONAL_SECTION = re.compile(r"^## user の名称\n.*?(?=^## |\Z)", re.M | re.S)
 
 
 class AgentGuidanceTest(unittest.TestCase):
@@ -26,6 +30,27 @@ class AgentGuidanceTest(unittest.TestCase):
         self.assertIn("communication-lint", claude_only)
         self.assertIn("[結論]", claude_only)
         self.assertIn("[質問]", claude_only)
+
+    def test_the_personal_name_stays_in_its_own_section(self):
+        """The section that defines how to address the user is the only committed text that may name them."""
+        section = PERSONAL_SECTION.search((FILES / "claude_user-CLAUDE.md").read_text())
+        assert section
+        names = set(re.findall(r"(?:[A-Z]\.){2,}", section.group(0)))
+        self.assertTrue(names)
+        pattern = re.compile(
+            "|".join(rf"(?<![A-Za-z]){re.escape(n[:-1])}(?![A-Za-z])" for n in names)
+        )
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+        ).stdout.decode()
+        found = []
+        for name in filter(None, tracked.split("\0")):
+            path = ROOT / name
+            if path.is_file():
+                text = path.read_bytes().decode("utf-8", "ignore")
+                if pattern.search(PERSONAL_SECTION.sub("", text)):
+                    found.append(name)
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":
