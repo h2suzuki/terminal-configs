@@ -72,6 +72,15 @@ class ModelGateTest(unittest.TestCase):
         self.assertIn('`subagent_type: "investigator"`', reason)
         self.assertIn('`subagent_type: "implementer"`', reason)
 
+    def test_denial_sends_design_drafts_to_fable(self):
+        """Claim 1 corollary: Fable is the default designer, so the refusal spells out the whole Plan spawn."""
+        reason = json.loads(run_hook(spawn(prompt="x")).stdout)["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        self.assertIn(
+            '`subagent_type: "Plan"`・`model: "fable"`・`effort: "high"`', reason
+        )
+
     def test_garbage_input_fails_open(self):
         """Claim 5: unreadable payloads never block."""
         self.assertSilent(run_hook("not json"))
