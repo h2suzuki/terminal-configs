@@ -148,7 +148,8 @@ class GateTest(unittest.TestCase):
     def test_n1_new_entry_without_check_denied(self) -> None:
         """N1: target path absent + no check: line -> deny naming check:."""
         self.grant(NEW_ENTRY)
-        proc = self.run_guard(NEW_ENTRY, make_entry({"check": None}))
+        # without when:, so that the K2 rule for stop entries cannot deny it instead
+        proc = self.run_guard(NEW_ENTRY, make_entry({"check": None, "when": None}))
         self.assert_deny(proc, "check:")
 
     def test_n2_check_too_long_denied(self) -> None:
