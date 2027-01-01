@@ -65,7 +65,7 @@ run install -m 0644 user_prompt_submit.hooks ~/.claude/hooks/user_prompt_submit.
 run install -m 0644 stop.hooks        ~/.claude/hooks/stop.hooks
 # Entries now run through claude_hook_bundle; install only appends, so drop the old ones first
 run "claude_user_hooks uninstall --fragment - < ../extensions-legacy.json"
-run "(set -o pipefail; jq -c '{hooks: {PreToolUse: [.hooks.PreToolUse[]? | select(any(.hooks[]?; .command | strings | startswith(\"~/.claude/hooks/check_commit_author.py \")))]}}' ~/.claude/settings.json | claude_user_hooks uninstall --fragment -)"
+run "(set -o pipefail; jq -c '{hooks: {PreToolUse: [.hooks.PreToolUse[]? | select(.hooks | length == 1 and (.[0].command | strings | startswith(\"~/.claude/hooks/check_commit_author.py \")))]}}' ~/.claude/settings.json | claude_user_hooks uninstall --fragment -)"
 run "claude_user_hooks install --fragment - < ../extensions.json"
 
 popd >/dev/null

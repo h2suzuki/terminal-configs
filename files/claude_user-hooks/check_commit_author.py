@@ -3,9 +3,10 @@
 check_commit_author hook for Claude Code.
 
 PreToolUse hook on Bash. On `git commit`, verifies the author email equals
-the expected one: `git config --global user.email`, or the target repo's
-own `user.email` when no global one is set. Blocks on mismatch, or when
-neither is set. The address comes from git alone, never from settings.
+the expected one: the host's `user.email` (global or system git config,
+conditional includes resolved for the target repo), or the repo's own when
+the host sets none. Blocks on mismatch, or when neither is set. The address
+comes from git alone, never from settings.
 
 Effective-email precedence (matches git's own rules):
   1. GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL env var
@@ -144,10 +145,17 @@ def _run(payload: dict) -> int:
     # If target doesn't exist, let git itself produce the real error.
     if not os.path.isdir(target):
         return 0
-    # --includes: an identity kept in an included file is still the global one
-    global_email = _git_user_email(target, "--global", "--includes")
-    repo_email = _git_user_email(target)
-    if global_email is None or repo_email is None:
+    shown = _git_user_email(target, "--show-scope")
+    if shown is None:
+        return 0
+    scope, _, repo_email = shown.rpartition("\t")
+    # a conditional include resolves only as seen from the repo, so prefer git's own answer
+    host_email = (
+        repo_email
+        if scope in ("system", "global")
+        else _git_user_email(target, "--global", "--includes")
+    )
+    if host_email is None:
         return 0
 
     # Effective author email in git's precedence; inspect `stripped` so quoted
@@ -160,7 +168,7 @@ def _run(payload: dict) -> int:
         if override
         else repo_email
     )
-    expected = global_email or repo_email
+    expected = host_email or repo_email
     if expected and actual == expected:
         return 0
 

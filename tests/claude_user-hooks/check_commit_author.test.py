@@ -103,6 +103,18 @@ class AuthorTest(Host):
         self.set_local(OTHER)
         self.assertDenied(self.hook(), OTHER, GLOBAL)
 
+    def test_a1_a_conditional_global_email_counts(self):
+        """`hasconfig:` conditions hold only inside the repo, where git resolves the host's identity."""
+        work = self.home / "work"
+        work.write_text(f"[user]\n\temail = {OTHER}\n")
+        self.set_global()
+        condition = "includeIf.hasconfig:remote.*.url:https://work.example/**.path"
+        self.git("config", "--global", condition, str(work))
+        self.assertAllowed(self.hook())
+        self.git("remote", "add", "origin", "https://work.example/a.git")
+        self.assertAllowed(self.hook())
+        self.assertDenied(self.hook(f"GIT_AUTHOR_EMAIL={GLOBAL} {COMMIT}"), OTHER)
+
     def test_a2_repo_local_mismatch_is_denied(self):
         self.set_global()
         self.set_local(OTHER)
@@ -177,6 +189,13 @@ class InstallerTest(Host):
         self.assertEqual(
             self.run_line(settings), {"model": "m", "hooks": {"PreToolUse": keep}}
         )
+
+    def test_a6_a_group_shared_with_another_hook_is_left_alone(self):
+        """uninstall drops whole groups, and the hook ignores the old argument anyway."""
+        shared = self.group(OLD_COMMAND)
+        shared["hooks"].append({"type": "command", "command": "~/mine.sh"})
+        settings = {"hooks": {"PreToolUse": [shared]}}
+        self.assertEqual(self.run_line(settings), settings)
 
     def test_a6_nothing_to_remove_changes_nothing(self):
         for settings in (
