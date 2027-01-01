@@ -1,7 +1,7 @@
 ---
 name: design-before-patching
 description: Decide whether to fix a defect or redesign the part, by counting signals of non-convergence and by checking the design against established principles.
-when_to_use: TRIGGER when fixing the second or later defect in the same part, when acting on review or test findings for the second round, when a fix adds a branch, table, record, message or special case, when designing a guard, parser, approval, sync or state-tracking mechanism, or when the user says "また見つかった" / "いたちごっこ" / "きりがない" / "根本" / "設計が悪い" / "複雑すぎる". SKIP for a first, isolated defect whose correct behavior is already defined by a spec or a test.
+when_to_use: TRIGGER when fixing the second or later defect in the same part, when acting on review or test findings for the second round, when a fix adds a branch, table, record, message or special case, or when the user says "また見つかった" / "いたちごっこ" / "きりがない" / "根本" / "設計が悪い" / "複雑すぎる". SKIP for a first, isolated defect whose correct behavior is already defined by a spec or a test, and for designing a new mechanism, which goes through make-plan-before-coding.
 ---
 
 # Design Before Patching
