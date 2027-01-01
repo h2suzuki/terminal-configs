@@ -28,7 +28,7 @@ codex への委譲を「発注 → 走行監視 → 完了 / stall 判定 → �
    - background 起動の出力 redirect 先は変数展開に頼らず、既知 writable な絶対 path に固定する
    - 実装委譲では、起動後は job record（plugin data の `state/<worktree>-<hash>/jobs/<job-id>.json` を file 直読）の workspaceRoot が隔離 worktree を指すことを確認し、以降の probe 確認・静穏 find・`git diff`・成果物確認・受け入れレビュー・commit はこの workspaceRoot を唯一の作業 root とし、全 path をその絶対 path で扱う
 4. **完了 / stall 判定**:
-   - 正常完了（2 条件 AND。cancel した task や異常終了した task の running[] 消滅は含まない。完了は成果物で裏取りする）:
+   - 正常完了（次の 2 条件がそろい、成果物で裏取りできた時。record が `cancelled` や失敗で終わった task は含まない）:
      - 作業ツリーの書き込み静穏 5-10 分。bfs 互換の ISO 時刻で判定し、stderr / exit code を確認する:
        `out=$(mktemp -p "${TMPDIR:-/var/tmp}"); cutoff=$(date -d '-8 minutes' +%Y-%m-%dT%H:%M:%S); find <dirs> -type f -newermt "$cutoff" > "$out" || exit 1; wc -l < "$out"`
      - 当該 job record の `status` が running から変わった（record の file 直読。status 系 subcommand の直接起動も deny 対象なので使わない）
@@ -46,14 +46,13 @@ codex への委譲を「発注 → 走行監視 → 完了 / stall 判定 → �
 ## Rules
 
 - **model が使ってよい経路は 2 つだけ（2026-08-21 ユーザー決裁）**: 発注 = codex:rescue skill、監視 = job record / job log の file 直読 + `codex_task_sentinel`。companion の Bash 直接起動は全 subcommand（status / cancel / task-resume-candidate / task-worker 含む）が gate で deny される。cancel / status / result / review はユーザー起動の /codex 系 command。直接起動 habit の実害台帳: 監視の誤判定・空待ち事故 7 件、自作圏の品質保証に 76 巡・145 commits、launcher 試作の全損廃棄、版固定による古い companion の誤用
-- **effort は難易度推定で選び、過剰にしない**: 発注前に仕事の難易度を 1 拍推定して rescue request の `--effort` を決める。目安 = 機械的作業（定数 bump・rename・既存パターンの写経）は minimal/low、通常実装は未指定（config 既定に委ねる）、正しさクリティカル（golden 突合・並行性・migration）や設計判断を含む実装のみ high。xhigh は例外用途に留める
+- **effort は `high` を使う（ユーザー決裁）**: rescue request には毎回 `--effort high` を明示する。Codex を使うのは主にクロスモデルレビューで、正しさの判断を任せるため。定数の置き換えや rename のような機械的作業だけを頼まれた時は `low` に下げてよい。`xhigh` はユーザーが求めた時だけ使う
 - **model は俗称でなく正式 id で渡す。`--effort` に `max` は無い**: 俗称（`luna` / `sol` 等）をそのまま `--model` に渡すと API が 400 (`The 'luna' model is not supported...`) で弾く。既定は GPT-6.1-Sol の `gpt-6.1-sol`。ほかに使える id は、この skill に書き写さず、Codex の `/model` の一覧で確かめる（一覧は版ごとに変わる）。`--effort` の有効値は companion の `VALID_REASONING_EFFORTS` が定める `none` / `minimal` / `low` / `medium` / `high` / `xhigh` の 6 つ。**`max` は plugin の wrapper が起動前に弾く**（`Unsupported reasoning effort "max". Use one of: ...`、exit 1、task は起動しない）。codex CLI 単体や `~/.codex/config.toml` 経由の可否は別レイヤーで本 skill の管轄外ゆえ、**この経路で発注する限り上限は `xhigh`** と扱う。
 - **resume は元 thread の sandbox を引き継ぐ**: read-only で始まった thread は `--write --resume-last` でも書けない。job record の `write: True` は起動意図であって実効権限ではない（表示でなく probe file で検証する）。write 化は fresh thread でやり直す（read-only 34 分空走 + resume 不達の実例 2026-07-11）
 - **`--resume-last` は「自分の thread」でなく workspace 内で最後に走った thread に解決される**: write 実装 thread の fix round であっても、間に read-only のレビュー task を挟むと resume 先がそちらへすり替わり、read-only sandbox のまま起動して 1 file も書けずに完了する（fix round 1・2 は write を維持できたのに、read-only レビューを挟んだ fix round 3 で発生・2026-07-22）。resume で write 発注する前に、job state の直近 entry の `write` を確認する。read-only task を挟んだ後は `--fresh` を使う
 - **`backgrounded pid N` は task の起動登録を証明しない**: shell が背景化しただけでも表示され、redirect が `/readme-launch.out: Permission denied` で失敗して task が未起動のまま `backgrounded pid 3905669` と表示された（2026-07-15）
 - **完了 monitor は当該 task の起動登録確認後に張る**: probe file の出現または state dir に当該 task の新しい job record file が現れるまで待つ。未登録のまま監視だけが成立した実例がある（2026-07-15）
-- **running[]-empty 型 monitor を使わない**: 直前の task が終了済みで running[] が元から空だったため、起動前の空を完了と誤認して即時 false-fire した（2026-07-15）。当該 task id が running[] に現れてから消える遷移を待つ
-- **監視は集合でなく当該 job の state file を id 直指定で poll する**: `status --json` の running[] は集合ゆえ、起動登録の前後で「空」が二度現れ、待機側からは完了と区別できない。plugin data の `state/<worktree>-<hash>/jobs/<job-id>.json` の `status` が `running` から変わるのを待てば集合の状態に依存しない。running[]-empty 型で 2026-08-08 に再度 false-fire し、実際は実行中の task を「成果物ゼロ = 非起動」と誤報告した
+- **監視は集合でなく、当該 job の record を id 直指定で見る**: plugin data の `state/<worktree>-<hash>/jobs/<job-id>.json` の `status` が `running` から変わるのを待つ。`status --json` の running[] は集合なので、起動登録の前後で「空」が二度現れ、完了と区別できない。起動前の空を完了と誤認した即時 false-fire（2026-07-15）と、実行中の task を「成果物ゼロ = 非起動」とした誤報告（2026-08-08）がある
 - **監視 loop を手書きせず `bg_watch -- codex_task_sentinel <job-id> --artifact <path> --token <str> --estimate-seconds <見積もり>` を `run_in_background` で起動する**: bg_watch は 15 分ごとと終了時に agent_coord でこの session を起こし、sentinel の終了コードをそのまま返す。届いた `[bg_watch]` の知らせは catchup で読んで ack する（ack しないと未読のまま残り、次の知らせにも含まれる）。sentinel は判定を決定的に実装済で、job の state file を全 workspace から探すため隔離 worktree 起動でも見失わない。手書き loop は本節の rule を毎回書き直すことになり、2026-08-08 に 1 session 内で「id を JSON 全体から grep して latestFinished に永久 match」と「本線 workspace から status を引いて隔離 worktree の job を running 0 件と誤読」の 2 通りで壊れた (前者で 4 時間 24 分の空待ち)。契約の正本は `codex_task_sentinel.test.py` (C1〜C12)。呼び分けは次の通り:
 
   | exit | 意味 | 呼び手の行動 |
@@ -72,10 +71,16 @@ codex への委譲を「発注 → 走行監視 → 完了 / stall 判定 → �
 - **完了は成果物で裏取りする**: `git diff`、対象 file の mtime、job record の `completedAt` / `status` 変化のいずれかを確認する。`git diff README.md` が空で初めて非起動に気づいた実例があり、成果物ゼロは非起動または未着手と扱う（2026-07-15）。probe file は起動登録の確認に使い、完了の証拠にはしない
 - **wrapper return / timeout ≠ 完了**: wrapper は起動直後 return または実行途中で切断する。codex 本体はサーバー側 thread として走り続け、切断報告後も 40 分以上書き続けた実例がある
 - **ツリー静穏は必要条件であって十分条件ではない**: source 書き込みが止まっても検証フェーズ（build / check / test）は継続し得る（静穏 25 分後も cargo check 継続の実例）。task 終了は job record で確認する
-- **running[] 消滅や静穏の待機だけでは hang を捕捉できない**: high effort の敵対レビュー task は起動 2 分後に stall しても 73 分間 running[] に残り、完了イベント待ちでは検知できなかった（2026-07-15）
+- **完了待ちだけでは hang を捕捉できない**: high effort の敵対レビュー task は起動 2 分後に stall しても、record は 73 分間 running のままで、完了イベント待ちでは検知できなかった（2026-07-15）
 - **stall は heartbeat の鮮度で判定する**: job record の `updatedAt` または job log file の mtime を定期 poll し（いずれも file 直読）、`now - updatedAt` が 7 分を超えた凍結を stall とする。73 分間 log 無音かつ updatedAt 凍結の実例がある（2026-07-15）。ただし作業ツリー / build dir の mtime が更新中、または job log 末尾が build / test 実行中を示す場合は生存として re-arm する
-- **監視は生存確認に加えて見積もり乖離を検知する**: 再アーム時に累積 elapsed を発注時見積もりと突き合わせ、しきい値（目安 = 見積もり 2 倍）を超えたら re-arm を反射的に繰り返すのをやめ、job log の**実際の作業内容**を発注書のスコープと突き合わせて調査に入る（re-arm か cancel かの生存判定自体は「stall は heartbeat の鮮度で判定する」と「監視は完了・stall・生存の 3 分岐で exit する」の各 rule に従う）。発注していない規模・範囲の活動を見たら、正当化の前に「どの発注・どの既存裁定に基づくか」を裏取りする。委譲成果物の実行検証を含む長時間処理も、起動前に期待所要を宣言し乖離時は同様に調査へ入る（発注外の年次データ書込を目視しながら「正当な初回処理」と誤正当化し、user の障害報告まで検知が遅れた実例 2026-07-23）
-- **監視は完了・stall・生存の 3 分岐で exit する**: 成果物出現または当該 id の running[] 消滅は完了候補にとどめ、静穏 5-10 分と running[] 消滅の 2 条件 AND を満たしてから成果物を裏取りして受け入れレビューへ進む。cancel した task や異常終了した task の running[] 消滅は完了ではなく、cancel / 異常終了後は必ず fresh thread で再発注する。heartbeat 凍結 7 分超・ツリー静穏・job log が build / test 実行中を示していない、の 3 条件 AND で cancel し、いずれか欠ければ生存として re-arm する（2026-07-15）
+- **監視は生存確認に加えて見積もり乖離を検知する**: 再アーム時に累積 elapsed を発注時見積もりと突き合わせ、しきい値（目安 = 見積もり 2 倍）を超えたら re-arm を反射的に繰り返すのをやめ、job log の**実際の作業内容**を発注書のスコープと突き合わせて調査に入る（待つか cancel を依頼するかの生存判定は「stall は heartbeat の鮮度で判定する」と「監視の結果は 4 つに分けて扱う」の各 rule に従う）。発注していない規模・範囲の活動を見たら、正当化の前に「どの発注・どの既存裁定に基づくか」を裏取りする。委譲成果物の実行検証を含む長時間処理も、起動前に期待所要を宣言し乖離時は同様に調査へ入る（発注外の年次データ書込を目視しながら「正当な初回処理」と誤正当化し、user の障害報告まで検知が遅れた実例 2026-07-23）
+- **監視の結果は 4 つに分けて扱う**:
+  - 完了: record の `status` が completed で、成果物が終端トークンで終わる。ツリーの静穏 5-10 分を確かめ、成果物を裏取りして受け入れレビューへ進む
+  - 完了後 hang: 報告書が終端トークンまで完成しているのに record が running のままで、job log の凍結が 5 分を超え、ツリーも静穏。作業は終わり runner の後始末だけが失敗しているので、record の変化を待たず成果物検証（gates ログ + 発注側の build/test 再実行 + ツリー照合）へ進み、runner の cancel はユーザーへ依頼する（報告書完成後 31 分 running が残った実例 2026-07-29）
+  - stall の疑い: heartbeat の凍結が 7 分を超え、ツリーが静穏で、job log が build / test の実行中を示していない、の 3 つがそろう。evidence を読んで、待つか、ユーザーに cancel を依頼するかを決める
+  - 生存: 上のどれでもない。同じ形で監視を起動し直す
+
+  cancel や異常終了の後は、必ず fresh thread で再発注する
 - **worktree の命名（推奨）**: `~/worktrees/<repo>/<name>` の `<name>` はブランチ名、または GitHub issue 番号に対応する `issue-123` などを推奨する。命名は強制・自動検証しない。ブランチ名の `/` をそのまま使う場合、`feature/foo` は `~/worktrees/<repo>/feature/foo` という階層になる。
 - **sandbox から codex プロセスは見えない**: PID namespace 隔離のため pgrep 不可。プロセス監視でなくツリー観測 + job record の file 直読を使う
 - **stall 停止は kill でなくユーザー起動の cancel で行う**: sandbox から PID は見えず、model による companion 直接起動は deny されるため、cancel は /codex:cancel のユーザー実行、または sentinel が evidence に印字する cancel コマンドをホスト側ターミナルで実行してもらう（依頼はコピペ可能な完全形で出す）。cancel 後の job record が `cancelled` になったことを file 直読で確認し、resume は read-only sandbox を引き継ぐため fresh thread で再発注する（2026-07-15）
@@ -85,8 +90,6 @@ codex への委譲を「発注 → 走行監視 → 完了 / stall 判定 → �
 - **長寿命 listener の起動を codex task に委譲しない**: detached process は task 終了時に破棄され、`/var/tmp` も read-only である。`nohup ... &` が started を返しても listener と log が残らなかったため、検証 server は excludedCommands 登録 launcher でホスト側起動する（2026-07-07）。登録 launcher が無ければ、ユーザーに Claude Code の外の terminal での起動を依頼する（provide-user-instructions）。`!` プレフィックスは auto mode の実行許可を与えるだけで sandbox の外には出ないため、ホスト起動の手段にならない
 - **workflow script 内に codex 生成ステップを入れない**: 静穏待ちができないため。生成は workflow 外、レビューのみ workflow 化する
 - **静穏 find の exit を握り潰さない**: `2>/dev/null` + exit 非チェックは「常に 0 件 = 静穏」の偽陰性を生む（Invalid timestamp が不可視化された実例）
-
-- **完了後 hang（DONE_HUNG_RUNNER）を成果物で検出する**: 報告書が終端トークンまで完成 ∧ job log 凍結 5 分超 ∧ ツリー静穏 は「作業完了・runner の deregister 失敗」であり stall と別分岐 — running[] 消滅を待たず成果物検証（gates ログ + 発注側の build/test 再実行 + ツリー照合）へ進み、runner の cancel はユーザーへ依頼して回収する。監視は完了・完了後 hang・stall・生存の 4 分岐になる（報告書完成後 31 分 running[] 残存の実例 2026-07-29）
 - **監視 loop は登録確認直後に独立で張る**: forwarder subagent の Bash 完了通知に依存しない — hang した companion コマンドを待つ Bash からは通知が永遠に来ない（監視対象と通知チャネルが同一障害点を共有した実例 2026-07-29）
 - **subagent 経由の委譲 (rescue 系の調査 task 含む) でも独立 monitor を張る**: subagent が「task を background へ移した。完了時に通知される」と報告したら、その報告を通知経路として信頼せず、その場で job id または成果物 / output path への独立 monitor（sentinel / until-loop）を張る。subagent が先に終了すると、その配下で background 化した task の完了通知は親 session に届かない（孤児化 — 調査 task の完了が 1.5 時間気づかれなかった実例 2026-08-13。結果は output file の直接確認で回収できた）
 - **server を抱える run は hang-proof な実行レシピで発注する**: 長命 server（vite / dev server 等）を含む run の発注文には次の 3 点を必須で含める。(1) hang しうる step（テスト・probe）は `timeout <上限>` で有限化する — trap は crash 用で hang には無力、timeout が exit を保証し exit が trap を発火させる 2 段構え。(2) server 起動直後に `trap 'kill "$PID" 2>/dev/null' EXIT INT TERM` を張る（kill は起動 PID 個別。pkill / fuser / port 指定 kill は禁止のまま）。(3) run 終了後、worktree path で scope した `pgrep -af "$PWD"` の残存検査を行い、残存 PID を個別 kill してから完了報告する — task の完了条件に含める。cleanup trap が書かれていても hang した probe が EXIT への到達を阻み、session 放置と重なって vite を抱えた sandbox tree が 1 日以上滞留した（4 tree・port 5278-5282 占有の実測 2026-08-06）
