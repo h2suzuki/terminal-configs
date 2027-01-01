@@ -7,7 +7,7 @@ invariants: uncommitted changes (commit-discipline) and open Task items
 
 Why UserPromptSubmit (not Stop): end-intent is detected from the user's own
 message; Stop fires after every turn, so checking end-state there is noisy.
-The blocking backstop is stop_checks.py (open-tasks-at-wind-down family),
+The blocking backstop is stop_checks.py (wind-down-open-tasks family),
 which imports HANDOFF_RE / open_tasks from this module.
 
 本 module は handoff 観測の単一 source を兼ねる: doc path 判定 (is_handoff_doc /

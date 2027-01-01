@@ -63,8 +63,8 @@ DELEGATE_MSG = (
 )
 REVIEW_MSG = (
     "[codex-review] codex-rescue が停止しました (SubagentStop は codex 本体の完了を"
-    "保証しません — ツリー静穏 + companion status running[] 空を先に確認し moving-target "
-    "レビューを回避)。 tool-role-delegation Process 4: 返った結果を"
+    "保証しません — ツリー静穏と、 job record の `status` が running 以外なのを file で先に確認し moving-target "
+    "レビューを回避)。 tool-role-delegation Process 5: 返った結果を"
     "受入レビューし、 バグ・仕様逸脱・副作用を検査してください (patch 反映も"
     "レビューの一部)。 完了判定〜受入レビュー〜"
     "fix round の規律は `codex-delegation` skill を invoke。"
@@ -310,7 +310,8 @@ class SurfaceTest(unittest.TestCase):
         )
         self.assertEqual(out["hookEventName"], "PreToolUse")
         self.assertIn("[codex-review]", out["additionalContext"])
-        self.assertIn("companion status", out["additionalContext"])
+        self.assertIn("job record", out["additionalContext"])
+        self.assertIn("Process 5", out["additionalContext"])
         self.assertIn("`codex-delegation` skill", out["additionalContext"])
         self.assertFalse(os.path.exists(path))
 

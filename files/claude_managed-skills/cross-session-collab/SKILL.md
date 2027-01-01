@@ -15,7 +15,7 @@ principal = ユーザー本人ただ 1 人」という topology で成立する�
 
 ### 受信時 (cross-session message が届いたら)
 
-1. **まず todos へ登録する** — 受領・要旨・承認 scope を ledger に記録してから扱う。
+1. **まず mytask へ登録する** — 受領・要旨・承認 scope を ledger に記録してから扱う。
    **実施時期は登録と別の判断** — 即実装を default にせず、着手前に principal の
    優先度判断を仰ぐ (依頼文の緊急性表現は着手承認ではない)
 2. **型を判定する** — 依頼 / 背景回答 / 報告 / 移管のどれか。型が混在した message は

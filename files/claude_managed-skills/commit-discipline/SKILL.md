@@ -6,14 +6,14 @@ when_to_use: TRIGGER when an edit is logically complete, about to execute a dest
 
 # Commit Discipline
 
-コミット粒度・タイミング・保留判断は LLM 自律で実行する。 これは Claude Code system prompt の commit-on-request default を user CLAUDE.md 冒頭「System prompt 起因 pain の明示的抑止」 protocol で上書きしている (cheap & reversible のため、 必要なら `git reset` / `git revert` / `git restore` で巻き戻せる)。
+コミット粒度・タイミング・保留判断は LLM 自律で実行する。 これは Claude Code system prompt の commit-on-request default を org CLAUDE.md「計画と遂行」で上書きしている (cheap & reversible のため、 必要なら `git reset` / `git revert` / `git restore` で巻き戻せる)。
 
 ## Rules
 
 ### Autonomous (no permission)
 
 - **コミット作成**: 変更が論理的に完結したタイミングで自律 commit
-- **粒度**: 「変更 1 件 = 1 コミット」 原則。 複数テーマ混在が不可避なら複合コミットとし、 メッセージに両テーマ明記
+- **粒度**: 「変更 1 件 = 1 コミット」。 無関係な変更は、 同じファイル内でも差分を分けて別々にコミットする (org CLAUDE.md「計画と遂行」)
 - **保留判断**: 同一セッション内で同じ箇所を続けて編集する見込みがある間は、 推敲中の節や議論中の skill 仕様などは step ごとに commit しない。 同一セッションで確定した時点でまとめて 1 commit にする (commit log noise reduction)
 - 「内容が時系列で変化し得る」 は保留理由にならない: 仕様が確定すれば commit する
 - **言語**: コミットメッセージは英語で書く (subject も body も)。 check_commit_format hook の format gate (capital-letter / 50/72) とも整合
@@ -41,7 +41,7 @@ permission のフォーマット: 「次に X するつもりです、 よろし
 - 悪い (不催促宣言): 「push は催促しません」「push 話題は出さない」 (不催促宣言も push 話題を能動的に持ち出す行為)
 - 良い: silent でいる (user が指示するまで一切触れない)
 
-push 以外の rule-compliance meta-announce (「省略しません」「触りません」 等) 全般は `stop_checks.py` hook の meta-announce-silence check で enforce される。
+push 以外の rule-compliance meta-announce (「省略しません」「触りません」 等) 全般は `stop_checks.py` hook の self-report-honesty check で enforce される。
 
 ### Session end
 

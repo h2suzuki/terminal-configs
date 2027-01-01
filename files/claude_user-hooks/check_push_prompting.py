@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Push-prompting guard (user scope). git push is exclusively user-driven per
-user CLAUDE.md "Commit 自律則" / commit-discipline skill (push silence).
+commit-discipline skill (push silence).
 
 Two entry points share the one regex:
 - Stop: detect push-prompting in the assistant's last-turn TEXT and block.
@@ -157,7 +157,7 @@ def _scan_ask_tool(tool_input: object) -> int:
         if m:
             sys.stderr.write(
                 f"push-prompting detected in AskUserQuestion: 「{m.group(0)}」 "
-                f"(User CLAUDE.md §Commit 自律則 / commit-discipline skill)。 git "
+                f"(commit-discipline skill)。 git "
                 f"push は user 指示を待ち、 こちらから提案 / 確認 / 予定告知しない。 "
                 f"該当の質問 / 選択肢から push の話題を外して問い直してください。\n"
             )
@@ -183,8 +183,8 @@ def _run(payload: dict) -> int:
     if not m:
         return 0
     sys.stderr.write(
-        f"push-prompting detected: 「{m.group(0)}」 と発話 (User CLAUDE.md "
-        f"§Commit 自律則 / commit-discipline skill)。 git push は user "
+        f"push-prompting detected: 「{m.group(0)}」 と発話 ("
+        f"commit-discipline skill)。 git push は user "
         f"指示を待ち、 こちらから提案 / 確認 / 予定告知しない。 該当発話を "
         f"取り消して再応答してください。\n"
     )
