@@ -2,14 +2,15 @@
 """Black-box tests for deny_names_in_commit.py. Every name and address here is made up.
 
 Contract (each claim maps to one or more tests):
-  H1  nicknames come from the name section of ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md, which
-      ends at the next `## ` heading; with no definition there is no nickname check
-  H2  a nickname matches with or without its last period, but not inside a longer word
+  H1  nicknames are the values of git's `user.nickname`, in any form; with none set there is no
+      nickname check, and no guidance file is read
+  H2  a nickname matches with or without its last period, but not inside a longer ASCII word
   M1  the commit message is denied for a nickname, or for the target repo's git user.name /
       user.email
   M2  the identity git records itself (env, `-c user.*`, `--author`, trailer lines) and the `-C`
       path are not message text
-  F1  committed files are denied for a nickname outside the name section, reported as file:line
+  F1  committed files are denied for a nickname, reported as file:line, except files with the
+      `allow-nickname` attribute
   F2  with pathspecs after `--`, only those are checked
   F3  deleted, binary and symlinked files are skipped; a repo without HEAD checks what is staged
   M3  a message file given with `-F` / `--file` is message text
@@ -40,9 +41,6 @@ HOOK = (
 NICK = "A.B."
 NAME = "Jane Placeholder"
 EMAIL = "someone@example.com"
-DEFINITION = (
-    f"# Notes\n\n## user の名称\n\n対話相手は {NICK} と呼ぶ。\n\n## other\n\nC.D.\n"
-)
 
 
 class Host(unittest.TestCase):
@@ -58,18 +56,16 @@ class Host(unittest.TestCase):
             if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"
         }
         self.env |= {"HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1"}
-        (self.home / ".gitconfig").write_text(
-            f"[user]\n\tname = {NAME}\n\temail = {EMAIL}\n"
-        )
-        self.define(DEFINITION)
+        self.identify(NICK)
         self.git("init", "-q", str(self.repo), cwd=self.home)
         self.write("base.md", "base\n")
         self.commit_all()
 
-    def define(self, text: str, guidance: str = ".claude/CLAUDE.md") -> None:
-        path = self.home / guidance
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(text)
+    def identify(self, *nicknames: str) -> None:
+        """Set the host's git identity, with these nicknames."""
+        lines = [f"name = {NAME}", f"email = {EMAIL}"]
+        lines += [f'nickname = "{n}"' for n in nicknames]
+        (self.home / ".gitconfig").write_text("[user]\n\t" + "\n\t".join(lines) + "\n")
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return subprocess.run(
@@ -129,20 +125,25 @@ class Host(unittest.TestCase):
 
 
 class DefinitionTest(Host):
-    def test_h1_either_guidance_file_defines_nicknames(self):
-        (self.home / ".claude" / "CLAUDE.md").unlink()
-        self.define("## user の名称\nE.F.\n", ".codex/AGENTS.md")
-        self.assertDenied(self.message("docs: Ask E.F."), "E.F.")
-        self.assertAllowed(self.message(f"docs: Ask {NICK}"))
+    def test_h1_every_configured_nickname_counts_in_any_form(self):
+        self.identify("ほげさん", "zed", "E.F.")
+        for text in ("ほげさんの判断", "by zed", "E.F. said"):
+            with self.subTest(text=text):
+                self.assertDenied(self.message(f"docs: Note {text}"))
+        self.assertAllowed(self.message("docs: Note zedonk"))
 
-    def test_h1_words_outside_the_section_are_not_nicknames(self):
-        self.assertAllowed(self.message("docs: Mention C.D."))
+    def test_h1_a_repo_can_set_its_own_nickname(self):
+        self.git("config", "user.nickname", "local-nick")
+        self.assertDenied(self.message("docs: Ask local-nick"), "local-nick")
 
-    def test_h1_no_definition_means_no_nickname_check(self):
+    def test_h1_guidance_text_is_not_a_source(self):
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "CLAUDE.md").write_text("## user の名称\nE.F.\n")
+        self.assertAllowed(self.message("docs: Ask E.F."))
+
+    def test_h1_none_configured_means_no_nickname_check(self):
         self.write("base.md", f"{NICK}\n", add=False)
-        self.define("# Notes\n")
-        self.assertAllowed(self.message(f"docs: Ask {NICK}"))
-        (self.home / ".claude" / "CLAUDE.md").unlink()
+        self.identify()
         self.assertAllowed(self.message(f"docs: Ask {NICK}"))
         self.assertDenied(self.message(f"docs: Ask {NAME}"), NAME)
 
@@ -240,11 +241,14 @@ class FileTest(Host):
         self.write("資料.md", f"{NICK}\n", add=False)
         self.assertDenied(self.hook(self.COMMIT + "資料.md"), "資料.md:1")
 
-    def test_f1_name_section_is_exempt_until_the_next_heading(self):
-        self.write("AGENTS.md", f"## user の名称\n{NICK}\n### sub\n{NICK}\n")
-        self.assertAllowed(self.hook(self.COMMIT + "AGENTS.md"))
-        self.write("AGENTS.md", f"## user の名称\n{NICK}\n## next\n{NICK}\n")
-        self.assertDenied(self.hook(self.COMMIT + "AGENTS.md"), "AGENTS.md:4")
+    def test_f1_the_attribute_exempts_only_its_files(self):
+        self.write(".gitattributes", "docs/私.md allow-nickname\n")
+        self.write("docs/私.md", f"{NICK}\n")
+        self.write("other.md", f"{NICK}\n")
+        self.assertAllowed(self.hook(self.COMMIT + "docs/私.md"))
+        proc = self.hook(self.COMMIT + "docs/私.md other.md")
+        self.assertDenied(proc, "other.md:1")
+        self.assertNotIn("私.md", proc.stderr)
 
     def test_f1_name_and_email_in_files_are_not_checked(self):
         self.write("a.md", f"{NAME} {EMAIL}\n")

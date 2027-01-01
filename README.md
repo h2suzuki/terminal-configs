@@ -126,6 +126,16 @@ agy
 agy remote-control start
 ```
 
+### Git
+
+```bash
+git config --global user.name "<名前>"
+git config --global user.email "<メールアドレス>"
+git config --global user.nickname "<AI との会話で使う呼称>"
+```
+
+`user.nickname` は本レポジトリの hook だけが読む設定です。Claude Code と Codex は、呼称・名前・メールアドレスを本文に含むコミットと、呼称をファイルに含むコミットを止めます。設定しない間、呼称は検査されません。呼称を書いてよいファイルは `.gitattributes` の `allow-nickname` で指定します。
+
 ### GitHub CLI
 
 ```bash

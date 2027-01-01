@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse(Bash) hook: keep the user's nickname and personal identity out of what a commit records.
 
-No nickname is written here: they are read at run time from the `## user の名称` section of the
-personal guidance files. The commit message is also checked for the target repo's git identity.
+The words come from git alone: `user.nickname` (any number of values, set per host like the next
+two), `user.name` and `user.email`. A file that must hold a nickname is exempt when
+`.gitattributes` gives it `allow-nickname`.
 
 Exit:
   0: not `git commit`, nothing found, or any parse / git error
@@ -22,9 +23,7 @@ from collections.abc import Iterable
 import deny_drafts_commit as drafts
 from check_dangling_refs import run_git
 
-GUIDANCE_FILES = ("~/.claude/CLAUDE.md", "~/.codex/AGENTS.md")
-SECTION_HEADING = "## user の名称"
-NICKNAME = re.compile(r"(?:[A-Z]\.){2,}")
+EXEMPT_ATTRIBUTE = "allow-nickname"
 TOOLS = frozenset({"Bash", "exec_command", "shell_command"})
 SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 MAX_FILE_BYTES = 2_000_000
@@ -47,10 +46,10 @@ TRAILER = re.compile(
 
 
 def _matcher(words: Iterable[str]) -> re.Pattern | None:
-    """Any of the words, unless an ASCII letter continues it; a nickname may drop its last period."""
+    """Any of the words, unless an ASCII letter continues it; a word may drop its last period."""
     alternatives = [
         re.escape(w[:-1]) + r"(?:\.(?![A-Za-z])|(?![A-Za-z.]))"
-        if NICKNAME.fullmatch(w)
+        if w.endswith(".")
         else re.escape(w) + r"(?![A-Za-z])"
         for w in sorted(words, key=len, reverse=True)
         if w  # an empty word would match everything
@@ -60,39 +59,24 @@ def _matcher(words: Iterable[str]) -> re.Pattern | None:
     return re.compile(r"(?<![A-Za-z])(?:%s)" % "|".join(alternatives))
 
 
-def _lines(text: str):
-    """(line, whether it belongs to the name section) for every line of text."""
-    inside = False
-    for line in text.split("\n"):
-        if line.startswith("## "):
-            inside = line.rstrip() == SECTION_HEADING
-        yield line, inside
-
-
-def nickname_matcher() -> re.Pattern | None:
-    """Matcher for the nicknames the personal guidance defines; None when it defines none."""
-    names: set[str] = set()
-    for path in GUIDANCE_FILES:
-        try:
-            with open(
-                os.path.expanduser(path), encoding="utf-8", errors="replace"
-            ) as f:
-                text = f.read(MAX_FILE_BYTES)
-        except OSError:
-            continue
-        for line, in_section in _lines(text):
-            if in_section:
-                names.update(NICKNAME.findall(line))
-    return _matcher(names)
-
-
-def _identity_matcher(repo: str) -> re.Pattern | None:
-    values = []
-    for key in ("user.name", "user.email"):
-        proc = run_git(repo, "config", key)
+def _config(repo: str, *keys: str) -> list[str]:
+    """Every value git has for the keys as seen from repo."""
+    values: list[str] = []
+    for key in keys:
+        proc = run_git(repo, "config", "-z", "--get-all", key)
         if proc is not None and proc.returncode == 0:
-            values.append(proc.stdout.strip())
-    return _matcher(values)
+            values += [v.strip() for v in proc.stdout.split("\0")]
+    return values
+
+
+def nickname_matcher(repo: str) -> re.Pattern | None:
+    """Matcher for the nicknames git knows for repo; None when none is set."""
+    return _matcher(_config(repo, "user.nickname"))
+
+
+def _exempt(top: str, name: str) -> bool:
+    proc = run_git(top, "check-attr", "-z", EXEMPT_ATTRIBUTE, "--", name)
+    return proc is not None and proc.stdout.split("\0")[2:3] == ["set"]
 
 
 def _command(payload: object) -> tuple[str, str] | None:
@@ -157,7 +141,7 @@ def _read_text(path: str) -> str | None:
 
 
 def _file_hits(repo: str, specs: list[str], nickname: re.Pattern) -> list[str]:
-    """`path:line: word` for each nickname line of the changed files, outside the name section."""
+    """`path:line: word` for each nickname line of the changed files that are not exempt."""
     top = drafts.toplevel(repo)
     if top is None:
         return []
@@ -170,12 +154,12 @@ def _file_hits(repo: str, specs: list[str], nickname: re.Pattern) -> list[str]:
     hits = []
     for name in filter(None, proc.stdout.split("\0")):
         text = _read_text(os.path.join(top, name))
-        if text is None:
+        if text is None or not nickname.search(text) or _exempt(top, name):
             continue
         hits += [
             f"{name}:{number}: {found.group(0)}"
-            for number, (line, in_section) in enumerate(_lines(text), 1)
-            if not in_section and (found := nickname.search(line))
+            for number, line in enumerate(text.split("\n"), 1)
+            if (found := nickname.search(line))
         ]
     return hits
 
@@ -205,13 +189,14 @@ def run(payload: object) -> int:
     executable = drafts.HEREDOC.sub(lambda m: "_" + m.group(2), command)
     if not COMMIT.search(QUOTED.sub("_", executable)):
         return 0
-    nickname = nickname_matcher()
     command_text = IDENTITY.sub(" ", command)
     in_message: set[str] = set()
     in_files: list[str] = []
     for repo, specs, file_text in _commits(command, cwd):
         message = TRAILER.sub("", command_text + "\n" + file_text)
-        for matcher in (nickname, _identity_matcher(repo)):
+        nickname = nickname_matcher(repo)
+        identity = _matcher(_config(repo, "user.name", "user.email"))
+        for matcher in (nickname, identity):
             if matcher:
                 in_message.update(matcher.findall(message))
         if nickname:

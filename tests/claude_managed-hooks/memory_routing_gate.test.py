@@ -23,8 +23,8 @@ Contract (each claim maps to one or more tests):
       is one phrase -> deny naming the 4-phrase rule
   K2  when: containing stop without a check: line -> deny naming check:, even
       for an existing entry, because the Stop route skips entries without check:
-  P1  an entry holding a nickname that the personal guidance defines -> deny naming it; without a
-      definition nothing is denied for it
+  P1  an entry holding a nickname set as git's `user.nickname` -> deny naming it; with none set
+      nothing is denied for it
   R1  regression: pre-existing denies (missing reminder:, missing keywords:,
       bad models: tag, oneline_summary: present, missing grant) and the
       current allow path (fully valid new entry with check: and
@@ -272,10 +272,8 @@ class GateTest(unittest.TestCase):
         self.assert_allow(proc)
 
     def define_nickname(self) -> None:
-        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
-        path = os.path.join(self.home, ".claude", "CLAUDE.md")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("## user の名称\n\n対話相手は A.B. と呼ぶ。\n")
+        with open(os.path.join(self.home, ".gitconfig"), "w", encoding="utf-8") as fh:
+            fh.write("[user]\n\tnickname = A.B.\n")
 
     def test_p1_entry_naming_the_nickname_denied(self) -> None:
         """P1: the nickname in the body, even without its last period, is denied by name."""

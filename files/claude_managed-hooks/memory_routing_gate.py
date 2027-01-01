@@ -49,7 +49,7 @@ PreToolUse `^(Edit|Write|MultiEdit)$` → guard:
     - content が MAX_ENTRY_SIZE 超 → memory_surface が index しない。
     - basename が feedback_ / reference_ で始まらない (type 体系外)。
     - `oneline_summary:` (廃止形式) を含む。
-    - 個人設定の `## user の名称` 節が定める呼称を含む。
+    - git の `user.nickname` に設定された呼称を含む。
     - frontmatter に非空の `reminder:` 行が無い (^reminder:[ \t]*(.+)$ MULTILINE)。
     - frontmatter に非空の `keywords:` 行が無い。
     - keywords が FTS token を 1 つも産まない / 一般語 (STOPWORDS) のみ = 無効/広すぎ。
@@ -290,7 +290,7 @@ def _content_problem(path: str, content: str) -> str | None:
             f"entry が {MAX_ENTRY_SIZE} byte 超で memory_surface が index "
             "しません。 短くしてから Write してください。"
         )
-    nickname = nickname_matcher()
+    nickname = nickname_matcher(HOME)
     if nickname and (found := nickname.search(content)):
         return (
             f"entry に対話相手の呼称 ({found.group(0)}) が含まれています。 教訓には固有名を"

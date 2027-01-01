@@ -1,13 +1,17 @@
 """Keep shared instructions identical and client-specific differences explicit."""
 
-import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "files" / "claude_managed-hooks")
+)
+from deny_names_in_commit import nickname_matcher
+
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ROOT / "files"
-PERSONAL_SECTION = re.compile(r"^## user の名称\n.*?(?=^## |\Z)", re.M | re.S)
 
 
 class AgentGuidanceTest(unittest.TestCase):
@@ -31,25 +35,33 @@ class AgentGuidanceTest(unittest.TestCase):
         self.assertIn("[結論]", claude_only)
         self.assertIn("[質問]", claude_only)
 
-    def test_the_personal_name_stays_in_its_own_section(self):
-        """The section that defines how to address the user is the only committed text that may name them."""
-        section = PERSONAL_SECTION.search((FILES / "claude_user-CLAUDE.md").read_text())
-        assert section
-        names = set(re.findall(r"(?:[A-Z]\.){2,}", section.group(0)))
-        self.assertTrue(names)
-        pattern = re.compile(
-            "|".join(rf"(?<![A-Za-z]){re.escape(n[:-1])}(?![A-Za-z])" for n in names)
+    @staticmethod
+    def tracked(*args: str) -> list[str]:
+        proc = subprocess.run(
+            ["git", *args], cwd=ROOT, capture_output=True, check=True, text=True
         )
-        tracked = subprocess.run(
-            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
-        ).stdout.decode()
-        found = []
-        for name in filter(None, tracked.split("\0")):
-            path = ROOT / name
-            if path.is_file():
-                text = path.read_bytes().decode("utf-8", "ignore")
-                if pattern.search(PERSONAL_SECTION.sub("", text)):
-                    found.append(name)
+        return proc.stdout.split("\0")[:-1]
+
+    def test_only_the_personal_guidance_may_hold_the_nickname(self):
+        """The two files that say how to address the user are the only ones a commit may record the nickname in."""
+        files = self.tracked("ls-files", "-z")
+        fields = self.tracked("check-attr", "-z", "allow-nickname", "--", *files)
+        allowed = {
+            fields[i] for i in range(0, len(fields), 3) if fields[i + 2] == "set"
+        }
+        self.assertEqual(
+            allowed, {"files/claude_user-CLAUDE.md", "files/codex_user-AGENTS.md"}
+        )
+        matcher = nickname_matcher(str(ROOT))
+        if matcher is None:
+            self.skipTest("git config user.nickname is not set on this host")
+        found = [
+            name
+            for name in files
+            if name not in allowed
+            and (ROOT / name).is_file()
+            and matcher.search((ROOT / name).read_bytes().decode("utf-8", "ignore"))
+        ]
         self.assertEqual(found, [])
 
 
