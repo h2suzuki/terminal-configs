@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Default executor for implementation and test work on the newest Sonnet (the `sonnet` alias) at xhigh effort. Use it to write or change code, write tests, run tests / linters / type-checkers, and fix what they report, once the parent has fixed the spec. The parent keeps design decisions, review, and final acceptance.
+description: Default executor for implementation and test work on the newest Sonnet (the `sonnet` alias) at xhigh effort. Use it to write or change code, write tests, run tests / linters / type-checkers, and fix what they report, once the parent has fixed the spec. For a mechanical change that the brief spells out in full and an existing command can judge, pass `model: "haiku"` (conditions in the tool-role-delegation skill). The parent keeps design decisions, review, and final acceptance.
 model: sonnet
 effort: xhigh
 ---

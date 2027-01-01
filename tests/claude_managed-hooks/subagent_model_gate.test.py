@@ -131,6 +131,14 @@ class ImplementerDefinitionTest(unittest.TestCase):
         self.assertIn("model: sonnet", front)
         self.assertIn("effort: xhigh", front)
 
+    def test_implementer_offers_haiku_for_mechanical_changes(self):
+        """The agent list is always in view, so the description itself says when to pass `model: "haiku"`."""
+        path = os.path.join(
+            os.path.dirname(HOOK), "..", "claude_managed-agents", "implementer.md"
+        )
+        with open(path, encoding="utf-8") as f:
+            self.assertIn('pass `model: "haiku"`', f.read().split("---\n")[1])
+
 
 class InvestigatorDefinitionTest(unittest.TestCase):
     PATH = os.path.join(
