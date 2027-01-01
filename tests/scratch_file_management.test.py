@@ -440,7 +440,11 @@ class HygieneTest(unittest.TestCase):
             old.write_text("old managed skill")
         merged = [
             stage / "etc/claude-code/skills" / name
-            for name in ("skill-and-hook-extraction-workflow", "temp-file-discipline")
+            for name in (
+                "independent-design-panel",
+                "skill-and-hook-extraction-workflow",
+                "temp-file-discipline",
+            )
         ]
         for old in merged:
             old.mkdir(parents=True)

@@ -29,7 +29,7 @@ when_to_use: TRIGGER when fixing the second or later defect in the same part, wh
 
 ### 2. Look at the whole, not at the latest finding
 
-1. **まっさらな相手に見せる。** Fable の subagent (`subagent_type: "Plan"`・`model: "fable"`・`effort: "high"`) か新しい session に、利用者の目的の原文、現物、これまでの不具合の一覧だけを渡し、「なぜ続くのか」「この部品は要るのか」を聞く。自分の設計の説明や、直し方の案は渡さない。「ほかに不具合はないか」とも聞かない。呼べない時は、自分で次からの項目を行い、呼んでいないことを報告に書く
+1. **まっさらな相手に見せる。** `consultant` (Fable の subagent。依頼書の書き方と起動は `consult-before-deciding`) か新しい session に、利用者の目的の原文、現物、これまでの不具合の一覧だけを渡し、「なぜ続くのか」「この部品は要るのか」を聞く。自分の設計の説明や、直し方の案は渡さない。「ほかに不具合はないか」とも聞かない。呼べない時は、自分で次からの項目を行い、呼んでいないことを報告に書く
 2. 今までの不具合を全部 1 つの表にし、部品ごとに数える
 3. 部品ごとに「その正しさを、何が決めるか」を書く。決めるものがない部品（意図、未来、自由な文の解釈）に、不具合が集まっていないかを見る
 4. 部品ごとに「この部品を消すと、どの不具合が発生源ごと消えるか」と「この部品がないと、利用者は何に困るか」を 1 文ずつ書く
@@ -98,5 +98,5 @@ when_to_use: TRIGGER when fixing the second or later defect in the same part, wh
 
 - `make-plan-before-coding` — 新しく設計する時の調査と合意。この skill で「作り替える」を選んだら、そこへ進む
 - `debug-guardrail` — 1 件の不具合の原因を確かめる手順。この skill は、同じ部品の 2 件目から使う
-- `independent-design-panel` — 作り替える案を、独立した設計者と比べる手順
+- `consult-before-deciding` — まっさらな相手への依頼書の書き方と、作り替える案を独立した案と比べる手順
 - `report-by-evidence` — 数と根拠の示し方

@@ -38,3 +38,4 @@ LLM は 「fix した」 感覚が先行し、 新旧の量が同値であるこ
 
 - `verify-before-claim` — operating principle 「facts → code → inference」 の primary home (本 skill は 1 段目を debug 文脈で具体化: 実体を読んでから論じる)。 positive self-verification claim の exhaustiveness、 fix correctness verify は specific instance
 - `report-by-evidence` — 判定 / 推奨 を発話する前に根拠を示す
+- `consult-before-deciding` — 立てた仮説がどれも外れた時と、同じ修正が 2 回失敗した時に、会話を見ていない consultant に助言を求める

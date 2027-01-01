@@ -77,7 +77,11 @@ def install(source, root):
         for path in (old.parent, old.parent.parent):
             if path.is_dir() and not any(path.iterdir()):
                 path.rmdir()
-    for name in ("skill-and-hook-extraction-workflow", "temp-file-discipline"):
+    for name in (
+        "independent-design-panel",
+        "skill-and-hook-extraction-workflow",
+        "temp-file-discipline",
+    ):
         retired = checked(f"/etc/claude-code/skills/{name}/SKILL.md")
         retired.unlink(missing_ok=True)
         if retired.parent.is_dir() and not any(retired.parent.iterdir()):

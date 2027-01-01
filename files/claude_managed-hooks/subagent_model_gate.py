@@ -24,8 +24,9 @@ REASON = (
     '調査は `subagent_type: "investigator"`、 実装・テストは `subagent_type: "implementer"` '
     "(どちらも定義で `sonnet`・effort xhigh に固定)、 対象が決まった検索・抜き出し・要約は "
     '`subagent_type: "scout"` (定義で `haiku`・effort max に固定、 入力は 100K token 未満に絞る) '
-    "を使えば `model` は不要です。 設計の起草は "
-    '`subagent_type: "Plan"`・`model: "fable"`・`effort: "high"` で起動します。'
+    "を使えば `model` は不要です。 設計の起草と助言は "
+    '`subagent_type: "consultant"` (定義で `fable`・effort high・編集不可に固定、 `model` は不要) '
+    "を使い、 依頼書は `consult-before-deciding` skill に従って書きます。"
 )
 MANAGED_AGENTS = "/etc/claude-code/.claude/agents"
 

@@ -72,14 +72,13 @@ class ModelGateTest(unittest.TestCase):
         self.assertIn('`subagent_type: "investigator"`', reason)
         self.assertIn('`subagent_type: "implementer"`', reason)
 
-    def test_denial_sends_design_drafts_to_fable(self):
-        """Claim 1 corollary: Fable is the default designer, so the refusal spells out the whole Plan spawn."""
+    def test_denial_sends_design_and_advice_to_the_consultant(self):
+        """Claim 1 corollary: Fable is the default designer and adviser, and its agent needs no `model`."""
         reason = json.loads(run_hook(spawn(prompt="x")).stdout)["hookSpecificOutput"][
             "permissionDecisionReason"
         ]
-        self.assertIn(
-            '`subagent_type: "Plan"`・`model: "fable"`・`effort: "high"`', reason
-        )
+        self.assertIn('`subagent_type: "consultant"`', reason)
+        self.assertIn("consult-before-deciding", reason)
 
     def test_denial_sends_reviews_to_opus(self):
         """Claim 1 corollary: the skills review on Opus, so the refusal must not offer a smaller model for it."""
@@ -183,11 +182,10 @@ class ScoutDefinitionTest(unittest.TestCase):
                     tool, [t.strip() for t in denied.split(":", 1)[1].split(",")]
                 )
 
-    def test_scout_prompt_keeps_off_the_advisor_and_under_100k(self):
-        """No setting keeps a subagent off the inherited advisor (anthropics/claude-code#94656), and Haiku 5.5 bills a prompt over 100K tokens at 5x, so the prompt must say both."""
+    def test_scout_prompt_stays_under_100k(self):
+        """Haiku 5.5 bills a prompt over 100K tokens at 5x, so the prompt must say so."""
         with open(self.PATH, encoding="utf-8") as f:
             body = f.read().split("---\n", 2)[2]
-        self.assertIn("advisor", body)
         self.assertIn("100K", body)
 
     def test_scout_spawn_needs_no_model(self):
@@ -198,6 +196,54 @@ class ScoutDefinitionTest(unittest.TestCase):
             shutil.copy(self.PATH, agents)
             proc = run_hook({**spawn(prompt="x", subagent_type="scout"), "cwd": cwd})
         self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+
+
+class ConsultantDefinitionTest(unittest.TestCase):
+    PATH = os.path.join(
+        os.path.dirname(HOOK), "..", "claude_managed-agents", "consultant.md"
+    )
+
+    def test_consultant_runs_fable_at_high_and_neither_edits_nor_spawns(self):
+        """Design and advice run on the `fable` alias at high effort, by an agent that cannot edit or start further agents."""
+        with open(self.PATH, encoding="utf-8") as f:
+            front = f.read().split("---\n")[1].splitlines()
+        self.assertIn("name: consultant", front)
+        self.assertIn("model: fable", front)
+        self.assertIn("effort: high", front)
+        (denied,) = [line for line in front if line.startswith("disallowedTools:")]
+        for tool in ("Edit", "Write", "NotebookEdit", "Agent"):
+            with self.subTest(tool=tool):
+                self.assertIn(
+                    tool, [t.strip() for t in denied.split(":", 1)[1].split(",")]
+                )
+
+    def test_consultant_asks_for_proactive_delegation(self):
+        """The docs say that "use proactively" in the description is what makes Claude delegate unasked."""
+        with open(self.PATH, encoding="utf-8") as f:
+            self.assertIn("Use proactively", f.read().split("---\n")[1])
+
+    def test_consultant_spawn_needs_no_model(self):
+        """The gate reads the definition's pinned model, so the real consultant.md lets a spawn omit `model`."""
+        with tempfile.TemporaryDirectory() as cwd:
+            agents = os.path.join(cwd, ".claude", "agents")
+            os.makedirs(agents)
+            shutil.copy(self.PATH, agents)
+            proc = run_hook(
+                {**spawn(prompt="x", subagent_type="consultant"), "cwd": cwd}
+            )
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+
+    def test_one_skill_owns_the_consultant_spawn(self):
+        """Two skills that both start designers fired together, so only consult-before-deciding spells out the spawn."""
+        skills = os.path.join(os.path.dirname(HOOK), "..", "claude_managed-skills")
+        owners = []
+        for name in sorted(os.listdir(skills)):
+            with open(os.path.join(skills, name, "SKILL.md"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn('subagent_type: "Plan"', text, name)
+            if 'subagent_type: "consultant"' in text:
+                owners.append(name)
+        self.assertEqual(owners, ["consult-before-deciding"])
 
 
 if __name__ == "__main__":

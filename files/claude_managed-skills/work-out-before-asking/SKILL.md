@@ -41,4 +41,4 @@ when_to_use: TRIGGER when about to ask the user how to handle an exception, an u
 - `declare-and-proceed` — 自分で決められる質問を出さない。この skill は、ユーザーが決めるべき質問の形を決める
 - `illuminate-not-reassure` — ユーザーの懸念に、安心させる言葉でなく実際の状況で答える
 - `report-by-evidence` — 判定や影響評価に根拠を添える
-- `independent-design-panel` — 設計の提案そのものの客観性を、独立した設計者と評価役で得る
+- `consult-before-deciding` — 設計の提案そのものの客観性を、会話を見ていない consultant と、必要なら評価役で得る
