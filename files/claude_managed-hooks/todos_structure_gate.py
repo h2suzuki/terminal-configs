@@ -184,7 +184,7 @@ def _run(payload: object) -> int:
     sys.stderr.write(
         "todos.md は session を跨ぐ作業の概要だけ (1 作業 1 項目 3 行まで、CAVEAT を除き全体 30 行まで)。"
         "詳細は last-session-handoff.md に書き、GitHub が使えるなら issue に起こして番号を 1 行で置いてもよい。"
-        "session 内で終わる作業は Task で管理し、todos.md に書かない\n"
+        "session 内で終わる作業は mytask で管理し、todos.md に書かない\n"
     )
     return 2
 

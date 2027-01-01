@@ -1,7 +1,7 @@
 ---
 name: writing-todos
-description: Keep todos.md a short summary of unfinished work that spans sessions — one line per work item with its resume point; details live in last-session-handoff.md (or a GitHub issue when available), in-session work lives in Tasks.
-when_to_use: TRIGGER when about to Read / Edit / Write todos.md, record work that will continue in a later session, or write carry-over items while closing open Tasks at handoff. SKIP for projects without todos.md or TODO comments in source code.
+description: Keep todos.md a short summary of unfinished work that spans sessions — one line per work item with its resume point; details live in last-session-handoff.md (or a GitHub issue when available), in-session work lives in the mytask ledger.
+when_to_use: TRIGGER when about to Read / Edit / Write todos.md, record work that will continue in a later session, or write carry-over items while closing open mytask items at handoff. SKIP for projects without todos.md or TODO comments in source code.
 ---
 
 # Todo Writing
@@ -10,8 +10,8 @@ repo top の `todos.md` は、 session を跨いで引き継ぐ未完了作業�
 
 ## Process
 
-1. **session 中**: 作業は Task で追う。 todos.md には触らない
-2. **handoff で open Task を閉じる時**: 次 session へ持ち越す作業ごとに、 詳細を `last-session-handoff.md` の節へ書き、 todos.md に「未完了」の概要を 1 項目置く (既にあれば再開点を更新する)。 GitHub が使えるなら issue に起こして番号で置いてもよい
+1. **session 中**: 作業は mytask で追う。 todos.md には触らない
+2. **handoff で mytask の open 項目を閉じる時**: 次 session へ持ち越す作業ごとに、 詳細を `last-session-handoff.md` の節へ書き、 todos.md に「未完了」の概要を 1 項目置く (既にあれば再開点を更新する)。 GitHub が使えるなら issue に起こして番号で置いてもよい
 3. **作業が終わった時**: 成果物・テスト結果・commit を実際に確かめてから、 todos.md の項目を削除して commit し、 `last-session-handoff.md` の対応節も同時に削除する (`last-session-handoff.md` は gitignore 対象なので commit には入らない)
 
 ## Rules

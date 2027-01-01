@@ -3,7 +3,7 @@
 UserPromptSubmit hook: on session wind-down phrase (handoff / お疲れさま /
 終わります / sign off 等), inject additionalContext for two end-of-session
 invariants: uncommitted changes (commit-discipline) and open Task items
-(handoff skill Task 残処理 — carry-overs move to todos.md, the rest close).
+(handoff skill の mytask の残処理 — carry-overs move to todos.md, the rest close).
 
 Why UserPromptSubmit (not Stop): end-intent is detected from the user's own
 message; Stop fires after every turn, so checking end-state there is noisy.
@@ -373,10 +373,10 @@ def _run(payload: dict) -> int:
     if tasks:
         sections.append(
             f"open な Task が {len(tasks)} 件残っています:\n{_listing(tasks, MAX_TASKS_LISTED)}\n\n"
-            "セッション終了示唆を検出。 handoff skill の Task 残処理に従い、 "
+            "セッション終了示唆を検出。 handoff skill の mytask の残処理に従い、 "
             "次 session へ持ち越す項目は詳細を last-session-handoff.md に書き、 "
             "todos.md には未完了の概要を 1 行で置いて (GitHub が使えるなら issue 番号でもよい)、 "
-            "全 open Task を close してください。"
+            "置いた項目は cancelled、 済んだ項目は completed で閉じてください。"
         )
     if not sections:
         return 0
