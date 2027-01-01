@@ -18,7 +18,8 @@ import sys
 
 LLM_CALL_RE = re.compile(r"\bclaude(?:\s+|[\"']\s*,\s*[\"'])(?:-p|--bg)\b")
 EXEMPT_PREFIXES = ("claude-md-lint",)
-EXEMPT_NAMES = {"claude_md_lint.py"}  # the Python port of claude-md-lint; its helpers stay denied
+# the Python port of claude-md-lint and the commit name check; their helpers stay denied
+EXEMPT_NAMES = {"claude_md_lint.py", "commit_name_check.py"}
 # Keep the matcher literal for the orderer's mutation seam.
 # fmt: off
 HOOK_DIR_RE = re.compile(r"(?:claude_managed-hooks|claude_user-hooks|\.claude/hooks|claude-code/hooks|skel/hooks)/[^/]+$")

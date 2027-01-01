@@ -116,9 +116,11 @@ class GateTest(unittest.TestCase):
         self.allow("Write", write(base + "claude-md-lint", text))
         self.allow("Write", write(base + "claude-md-lint.py", text))
         self.allow("Write", write(base + "claude_md_lint.py", text))
+        self.allow("Write", write(base + "commit_name_check.py", text))
         self.allow("Write", write(base + "some_gate.test.py", text))
         self.allow("Write", write(base + "some_gate.mutants.py", text))
         self.deny("Write", write(base + "claude_md_lint_helper.py", text))
+        self.deny("Write", write(base + "commit_name_check_helper.py", text))
 
     def test_c5_fail_open(self) -> None:
         self.allow("Bash", {"command": "claude -p x"})
