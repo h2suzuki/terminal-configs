@@ -137,6 +137,12 @@ type = "command"
 command = "python3 /etc/claude-code/hooks/sandbox_shadow_nudge.py --codex"
 timeout = 10
 
+# A commit whose message or changes name the user is stopped; Haiku judges from the wording.
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "python3 /etc/claude-code/hooks/commit_name_check.py"
+timeout = 60
+
 [[hooks.PostToolUse]]
 matcher = "^(Bash|exec_command|shell_command)$"
 
