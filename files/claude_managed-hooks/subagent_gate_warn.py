@@ -35,11 +35,14 @@ import sys
 OVERUSE_PROMPT_THRESHOLD = 200  # chars
 DESC_WORD_THRESHOLD = 3  # description が "Read foo.py" 程度 (1-3 words) なら短い
 
-# specialized 系と managed agent (investigator=(c)、 implementer=(e)) は条件を自動的に満たすので除外。
+# specialized 系・managed agent・設計の起草を担う Plan は (c)〜(e) を自動的に満たすので除外。
 # general-purpose / empty / 不明 のみが warn 対象。
 SPECIALIZED_AGENT_TYPES = {
     "investigator",
     "implementer",
+    "scout",
+    "risk-assessor",
+    "plan",
     "explore",
     "code-reviewer",
     "security-review",

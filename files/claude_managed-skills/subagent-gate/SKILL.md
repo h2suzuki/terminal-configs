@@ -15,7 +15,7 @@ subagent 起動には context 切り替え / 結果統合 / token コストの o
 - **(a) 並列実行できる独立タスクがある**: 互いに依存しない複数 query をまとめて発射し、 wall time を短縮できる場合。
 - **(b) output volume が大きく main context に取り込みたいのは結論だけ**: 巨大ログ / 大量検索結果 / 長い分析を集約し、 結論行だけを return させたい場合。
 - **(c) 探索範囲が不明瞭で 3 query 以上の試行錯誤を要する**: どこに何があるか分からず、 複数 grep / Read を組み合わせる必要があるとき、 不具合の原因を追うとき、 公式ドキュメントや upstream issue まで確かめるとき。 既定で `investigator` agent に任せる。
-- **(d) 専門 agent の領域**: 例 Explore / security-review / code-reviewer など、 専門 agent が prompt 設計上 main thread より優れている領域。
+- **(d) 専門 agent の領域**: 例 Explore / Plan / risk-assessor / claude-code-guide など、 専門 agent が prompt 設計上 main thread より優れている領域。
 - **(e) 実装とテスト**: 仕様が決まったコード変更・テストの作成と実行は、 既定で `implementer` agent に任せる。 数行の自明な修正や文書だけの編集は親が直接行ってよい。
 
 ### Choose the model before spawning

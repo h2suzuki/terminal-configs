@@ -51,8 +51,15 @@ class SubagentGateWarnTest(unittest.TestCase):
                 self.assertIn("subagent-gate (warn)", proc.stderr)
 
     def test_managed_agents_do_not_warn(self):
-        """Claim 2: investigator / implementer use is itself condition (c) / (e), so a short spawn is not overuse."""
-        for agent in ("investigator", "implementer", "Investigator"):
+        """Claim 2: a managed agent, or Plan as the default designer, is itself condition (c), (d) or (e), so a short spawn is not overuse."""
+        for agent in (
+            "investigator",
+            "implementer",
+            "scout",
+            "risk-assessor",
+            "Plan",
+            "Investigator",
+        ):
             with self.subTest(agent=agent):
                 self.assertSilent(run_hook(short_spawn(agent)))
 

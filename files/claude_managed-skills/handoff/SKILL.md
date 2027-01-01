@@ -83,7 +83,7 @@ handoff を書いた後 1 拍 verbalize:
 
 self-audit 後、 メイン context を持たない fresh subagent に next-me を模擬させ、 収束まで反復する:
 
-1. Agent tool で fresh subagent を spawn する (`context: fork` は会話 context を継承するため next-me の模擬にならない)。 prompt は本 skill dir の `crosscheck-prompt.md` を Read し、 placeholder を実値に置換して渡す
+1. Agent tool で fresh subagent を spawn する (`general-purpose`、 `model` は次 session と同じ model、 既定は `opus`。 `subagent_type: "fork"` は会話 context を継承するため next-me の模擬にならない)。 prompt は本 skill dir の `crosscheck-prompt.md` を Read し、 placeholder を実値に置換して渡す
 2. 返ってきた blocking questions への回答は chat でなく **handoff 本文へ反映** する (subagent への返答は次 session に届かない)
 3. 修正後は **新しい fresh subagent** で再 review する (前 round の記憶を持つ agent は next-me の忠実な模擬でない)
 4. blocking questions 0 件で収束。 上限 3 round、 未収束の question は該当 section の Caveat に「未解決」と明記する
