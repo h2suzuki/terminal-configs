@@ -90,7 +90,7 @@ popd >/dev/null
 
 
 # Symlink the managed skills
-for old_skill in browser-verification; do
+for old_skill in browser-verification skill-and-hook-extraction-workflow temp-file-discipline; do
     target="$HOME/.claude/skills/$old_skill"
     if [ -L "$target" ] && [ "$(readlink "$target")" = "/etc/claude-code/skills/$old_skill" ]; then
         run rm "$target"

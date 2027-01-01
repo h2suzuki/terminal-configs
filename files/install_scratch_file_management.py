@@ -77,10 +77,11 @@ def install(source, root):
         for path in (old.parent, old.parent.parent):
             if path.is_dir() and not any(path.iterdir()):
                 path.rmdir()
-    copy(
-        "claude_managed-skills/temp-file-discipline/SKILL.md",
-        "/etc/claude-code/skills/temp-file-discipline/SKILL.md",
-    )
+    for name in ("skill-and-hook-extraction-workflow", "temp-file-discipline"):
+        retired = checked(f"/etc/claude-code/skills/{name}/SKILL.md")
+        retired.unlink(missing_ok=True)
+        if retired.parent.is_dir() and not any(retired.parent.iterdir()):
+            retired.parent.rmdir()
 
     path = destination("/etc/claude-code/managed-settings.d/extensions.json")
     data = json.loads(path.read_text()) if path.exists() else {}

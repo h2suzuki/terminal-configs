@@ -45,12 +45,12 @@ _DENY = (
     "(2) `mktemp -p /tmp/claude-scratch-$CLAUDE_CODE_SESSION_ID`\n"
     "(3) 大きい / mmap / reboot 跨ぎなら `mktemp -p /var/tmp`\n"
     "意図的に外す場合は command に `tmp-scratch: allow` を含めてください。\n"
-    "(詳細は temp-file-discipline skill。 hook 自身はファイルを変更しません)"
+    "(詳細は scratch-file-management skill。 hook 自身はファイルを変更しません)"
 )
 _ADVISE = (
     "`/tmp/...` への書き込みリダイレクトを検出。 /tmp は容量希少で、 SessionEnd の自動削除は "
     "scratch dir 配下のみ効きます。 出力は `/tmp/claude-scratch-$CLAUDE_CODE_SESSION_ID/` 配下へ、 "
-    "大きい / mmap / reboot 跨ぎは /var/tmp へ。 (temp-file-discipline skill)"
+    "大きい / mmap / reboot 跨ぎは /var/tmp へ。 (scratch-file-management skill)"
 )
 
 

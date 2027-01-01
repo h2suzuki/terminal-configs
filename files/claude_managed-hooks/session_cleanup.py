@@ -74,7 +74,7 @@ def _rmtree(path):
 
 
 def _clean_tmp_scratch(session_id):
-    # temp-file-discipline skill: per-session scratch at /tmp/claude-scratch-<id>.
+    # scratch-file-management skill: per-session scratch at /tmp/claude-scratch-<id>.
     if session_id:
         _rmtree("/tmp/claude-scratch-" + session_id)
     cutoff = time.time() - CRUFT_TTL

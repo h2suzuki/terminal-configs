@@ -438,6 +438,13 @@ class HygieneTest(unittest.TestCase):
             old = retired / name
             old.parent.mkdir(parents=True, exist_ok=True)
             old.write_text("old managed skill")
+        merged = [
+            stage / "etc/claude-code/skills" / name
+            for name in ("skill-and-hook-extraction-workflow", "temp-file-discipline")
+        ]
+        for old in merged:
+            old.mkdir(parents=True)
+            (old / "SKILL.md").write_text("old managed skill")
         browser = stage / "etc/claude-code/skills/browser-testing-guide/SKILL.md"
         browser.parent.mkdir(parents=True)
         browser.write_text("new browser guide")
@@ -493,6 +500,7 @@ class HygieneTest(unittest.TestCase):
         self.assertEqual(peer.read_text(), "peer")
         # The second run must not bring back the retired skill's empty directory.
         self.assertFalse(retired.exists())
+        self.assertEqual([old.name for old in merged if old.exists()], [])
         self.assertEqual(browser.read_text(), "new browser guide")
         for client in ("codex", "claude-code"):
             self.assertEqual(
