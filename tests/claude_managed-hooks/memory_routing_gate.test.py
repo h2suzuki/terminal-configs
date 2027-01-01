@@ -23,8 +23,6 @@ Contract (each claim maps to one or more tests):
       is one phrase -> deny naming the 4-phrase rule
   K2  when: containing stop without a check: line -> deny naming check:, even
       for an existing entry, because the Stop route skips entries without check:
-  P1  an entry holding a nickname set as git's `user.nickname` -> deny naming it; with none set
-      nothing is denied for it
   R1  regression: pre-existing denies (missing reminder:, missing keywords:,
       bad models: tag, oneline_summary: present, missing grant) and the
       current allow path (fully valid new entry with check: and
@@ -270,27 +268,6 @@ class GateTest(unittest.TestCase):
         self.grant(NEW_ENTRY)
         proc = self.run_guard(NEW_ENTRY, make_entry())
         self.assert_allow(proc)
-
-    def define_nickname(self) -> None:
-        with open(os.path.join(self.home, ".gitconfig"), "w", encoding="utf-8") as fh:
-            fh.write("[user]\n\tnickname = A.B.\n")
-
-    def test_p1_entry_naming_the_nickname_denied(self) -> None:
-        """P1: the nickname in the body, even without its last period, is denied by name."""
-        self.define_nickname()
-        self.grant(NEW_ENTRY)
-        body = DEFAULT_BODY.replace("dummy 理由文", "A.Bの指摘による理由文")
-        proc = self.run_guard(NEW_ENTRY, make_entry(body=body))
-        self.assert_deny(proc, "呼称 (A.B)")
-
-    def test_p1_entry_without_the_nickname_allowed(self) -> None:
-        """P1: with no definition the same words pass, as does a clean entry with one."""
-        self.grant(NEW_ENTRY)
-        body = DEFAULT_BODY.replace("dummy 理由文", "A.Bの指摘による理由文")
-        self.assert_allow(self.run_guard(NEW_ENTRY, make_entry(body=body)))
-        self.define_nickname()
-        self.grant(NEW_ENTRY)
-        self.assert_allow(self.run_guard(NEW_ENTRY, make_entry()))
 
 
 if __name__ == "__main__":

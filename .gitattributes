@@ -1,3 +1,0 @@
-# These two say how to address the user, so a commit may record the nickname in them.
-files/claude_user-CLAUDE.md allow-nickname
-files/codex_user-AGENTS.md allow-nickname

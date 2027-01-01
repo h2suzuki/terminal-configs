@@ -126,16 +126,6 @@ To connect remotely, run the following after logging in, then open [antigravity.
 agy remote-control start
 ```
 
-### Git
-
-```bash
-git config --global user.name "<name>"
-git config --global user.email "<email address>"
-git config --global user.nickname "<what the AI calls you in conversation>"
-```
-
-Only the hooks in this repository read `user.nickname`. Claude Code and Codex refuse a commit whose message contains your nickname, name or email address, or whose files contain the nickname. Without the setting, nicknames are not checked. Files that may contain it are marked `allow-nickname` in `.gitattributes`.
-
 ### GitHub CLI
 
 ```bash
