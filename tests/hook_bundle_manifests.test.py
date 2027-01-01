@@ -2,10 +2,10 @@
 """Consistency tests for the UserPromptSubmit / Stop hook bundles.
 
 Contract (each claim maps to one test):
-  M1  managed and user settings register UserPromptSubmit and Stop once each, through
-      claude_hook_bundle --file <the matching .hooks manifest>
-  M2  every child in every manifest has a canonical source in files/; a hook-dir child's
-      source is executable
+  M1  managed and user settings register the UserPromptSubmit and Stop hooks a turn waits for once
+      each, through claude_hook_bundle --file <the matching .hooks manifest>
+  M2  every child in every manifest, and every background hook registered beside a bundle, has a
+      canonical source in files/; a hook-dir child's source is executable
   M3  the user legacy fragment lists exactly the user manifests' children, so an upgrade
       removes every per-hook entry the bundle replaced
 """
@@ -40,6 +40,16 @@ def load_json(name: str) -> dict:
         return json.load(f)
 
 
+def registered(settings: str, event: str, *, background: bool) -> list[list[str]]:
+    """The commands of one event; a background hook cannot share a bundle, which waits for its children."""
+    return [
+        shlex.split(hook["command"])
+        for group in load_json(settings)["hooks"][event]
+        for hook in group["hooks"]
+        if hook.get("asyncRewake", False) == background
+    ]
+
+
 def children(hook_dir: str, manifest: str) -> list[list[str]]:
     with open(os.path.join(FILES, hook_dir, manifest), encoding="utf-8") as f:
         return [argv for line in f if (argv := shlex.split(line, comments=True))]
@@ -60,19 +70,19 @@ def source_of(program: str) -> str | None:
 class ManifestTest(unittest.TestCase):
     def test_m1_one_bundle_registration_per_event(self):
         for scope, (settings, _, prefix) in SCOPES.items():
-            events = load_json(settings)["hooks"]
             for event, manifest in MANIFESTS.items():
                 with self.subTest(scope=scope, event=event):
-                    (group,) = events[event]
-                    (hook,) = group["hooks"]
-                    argv = shlex.split(hook["command"])
+                    (argv,) = registered(settings, event, background=False)
                     self.assertEqual(argv[0], BUNDLE)
                     self.assertEqual(argv[argv.index("--file") + 1], prefix + manifest)
 
     def test_m2_every_child_has_an_executable_source(self):
-        for scope, (_, hook_dir, _) in SCOPES.items():
-            for manifest in MANIFESTS.values():
-                for argv in children(hook_dir, manifest):
+        for scope, (settings, hook_dir, _) in SCOPES.items():
+            for event, manifest in MANIFESTS.items():
+                for argv in [
+                    *children(hook_dir, manifest),
+                    *registered(settings, event, background=True),
+                ]:
                     with self.subTest(scope=scope, child=argv[0]):
                         path = source_of(argv[0])
                         self.assertIsNotNone(path, f"no source in files/ for {argv[0]}")

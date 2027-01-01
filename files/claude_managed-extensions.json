@@ -164,7 +164,8 @@
       { "hooks": [ { "type": "command", "command": "/usr/local/bin/claude_court_guard --hook" } ] }
     ],
     "Stop": [
-      { "hooks": [ { "type": "command", "command": "/usr/local/bin/claude_hook_bundle --timeout 60 --file /etc/claude-code/hooks/stop.hooks", "timeout": 90 } ] }
+      { "hooks": [ { "type": "command", "command": "/usr/local/bin/claude_hook_bundle --timeout 60 --file /etc/claude-code/hooks/stop.hooks", "timeout": 90 } ] },
+      { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/design_consult_gate.py", "asyncRewake": true, "timeout": 60 } ] }
     ],
     "SessionEnd": [
       { "hooks": [ { "type": "command", "command": "/etc/claude-code/hooks/session_cleanup.py" } ] },
