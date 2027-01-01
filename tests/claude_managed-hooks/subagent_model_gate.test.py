@@ -81,6 +81,13 @@ class ModelGateTest(unittest.TestCase):
             '`subagent_type: "Plan"`・`model: "fable"`・`effort: "high"`', reason
         )
 
+    def test_denial_sends_reviews_to_opus(self):
+        """Claim 1 corollary: the skills review on Opus, so the refusal must not offer a smaller model for it."""
+        reason = json.loads(run_hook(spawn(prompt="x")).stdout)["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        self.assertIn("レビューなら opus", reason)
+
     def test_garbage_input_fails_open(self):
         """Claim 5: unreadable payloads never block."""
         self.assertSilent(run_hook("not json"))

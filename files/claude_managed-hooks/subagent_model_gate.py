@@ -17,7 +17,7 @@ import sys
 # Deliberately long: it tells the model what to do next, not just what went wrong.
 REASON = (
     "subagent-model-gate: `model` が未指定です。 未指定は親 model の無検討継承になり、 "
-    "search / review / 要約なら haiku か sonnet で足ります。 作業に必要な model を判断して "
+    "検索・要約なら haiku か sonnet、 レビューなら opus です。 作業に必要な model を判断して "
     "`model` を alias (haiku / sonnet / opus / fable) で明示指定してから再実行してください "
     "(検討の結果 親と同じ model を選ぶのは問題ありません。 その場合も名前を明示します)。 "
     'fork (`subagent_type: "fork"`) は親 model 固定なので対象外です。 '
