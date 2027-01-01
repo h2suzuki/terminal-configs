@@ -22,7 +22,7 @@ subagent 起動には context 切り替え / 結果統合 / token コストの o
 
 起動する時は `model` を毎回明示する (定義で `model` を固定した investigator・implementer・scout は除く)。 未指定は親 model の無検討継承 (最高コスト model で search / review を回す) になる。 model は版番号つきの ID でなく alias (`haiku` / `sonnet` / `opus` / `fable`) で書く。 alias は Claude Code の更新に合わせて最新版を指す。
 
-- 調査: `subagent_type: "investigator"`。 定義で `sonnet` (Claude Code が指す最新の Sonnet、 現在は Sonnet 5.5)・effort xhigh・編集不可に固定しているので `model` は不要
+- 調査: `subagent_type: "investigator"`。 定義で `sonnet` (Claude Code が指す最新の Sonnet)・effort xhigh・編集不可に固定しているので `model` は不要
 - 実装・テスト: `subagent_type: "implementer"`。 定義で `sonnet`・effort xhigh に固定しているので `model` は不要
 - 対象が決まった読み取りだけの小仕事 (ファイルや symbol の場所の特定、 既知の 1〜数ファイル・ページ・ログからの抜き出し、 範囲の決まった入力の要約・分類・形式的 review): `subagent_type: "scout"`。 定義で `haiku` (現在は Haiku 5.5)・effort max・編集不可に固定しているので `model` は不要。 渡す入力は 100K token を十分下回る量に絞る (Haiku 5.5 は入力が 100K token を超えた要求の単価が 5 倍になる)。 収まらない量や判断が要る仕事は investigator に回す
 - 設計判断や難しい root-cause 解析など判断が要る仕事: `opus` 以上、 検討の結果 親と同じ model を選ぶのも可 (その場合も名前を明示する)
@@ -32,7 +32,7 @@ subagent 起動には context 切り替え / 結果統合 / token コストの o
 ### Choose the effort
 
 - 定義に effort を書いた agent (investigator・implementer・scout) には `effort` を渡さない
-- 定義に effort の無い agent を起動するときは、 Agent tool の `effort` を渡してよい (Claude Code v2.1.292 以降)。 渡さなければ model の既定 (Opus 5.5・Sonnet 5.5・Haiku 5.5 は medium) で動く
+- 定義に effort の無い agent を起動するときは、 Agent tool の `effort` を渡してよい (Claude Code v2.1.292 以降)。 渡さない場合、 主会話と同じ model なら session の effort で動き、 別の model には session の effort が効かない (現行の Opus・Sonnet・Haiku・Fable の既定は medium)
 - Haiku は xhigh か max で使う。 high 以下では使い物にならないという利用者の経験に基づく規則で、 定義に effort の無い agent を haiku で起動するときも `effort` に xhigh か max を渡す
 
 ### Keep small jobs off the advisor
