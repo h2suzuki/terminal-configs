@@ -1,7 +1,7 @@
 ---
 name: security-risk-assessment
-description: Assess security risk with established methods (NIST SP 800-30, OWASP Risk Rating and IPA guides) before calling anything a risk, judging whether it needs protection, or recommending a security measure.
-when_to_use: TRIGGER when about to call something a "リスク" / "危険" / "安全", answer "どのぐらい危険" / "守る必要があるの", rank threats, or recommend or reject a security measure, sandbox setting or isolation scheme. SKIP for correctness bugs with no adversary or loss, and for routine code security review (use security-review).
+description: Assess security risk with established methods (NIST SP 800-30, OWASP Risk Rating and IPA guides) before a security decision rests on a risk claim — whether something needs protection, which threat matters most, or which measure to take.
+when_to_use: TRIGGER when the user asks how dangerous or safe something is ("どのぐらい危険" / "安全なの" / "守る必要があるの"), or when about to rank threats, or recommend or reject a security measure, sandbox setting or isolation scheme because of its risk. SKIP for a passing "リスク" / "危険" / "安全" that no security decision rests on (regression or schedule risk), for correctness bugs with no adversary or loss, and for routine code security review (use security-review).
 ---
 
 # Security risk assessment
