@@ -40,6 +40,4 @@ reassurance の反復 / guard の列挙 / safety claim の volume push で 「�
 
 ## Related
 
-- `report-by-evidence` — 判定 / 推奨 / 影響評価 を発話する前に公式情報 / コード / 文書を読み根拠を示す。 本 skill の 「実機構の中立提示」 と補完
-- `verify-before-claim` — positive assertion 前の verify。 本 skill の 「結論は実態の上に立ち上がる」 と精神同根
-- `verbalize-before-action` — 判断 / 推奨を発話前に self-rebut
+- `verify-before-claim` — 判定 / 推奨 / 影響評価 を発話する前に自分で反論し、 公式情報 / コード / 文書を読んで根拠を示す。 本 skill の 「実機構の中立提示」「結論は実態の上に立ち上がる」 と補完

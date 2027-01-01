@@ -123,4 +123,4 @@ next-me は handoff の該当 section を read 後 1 拍 verbalize する: Statu
 - `writing-todos` — todos.md の書式 (1 作業 1 項目・再開点を一言) と、 session 内の作業は mytask で管理する振り分け。 handoff section の lifecycle は todos.md の項目と同期
 - `commit-discipline` — pre-handoff の commit 整理、 session-end の uncommitted 残禁止
 - `writing-skills` — 本 skill や project-local `handoff-extension` を書く時の format reference
-- `verbalize-before-action` — self-audit / next-me readback の verbalize 義務の基盤
+- `verify-before-claim` — self-audit / next-me readback の verbalize 義務の基盤 (Process 2)

@@ -1,78 +1,63 @@
 ---
 name: declare-and-proceed
-description: Decide routing and per-batch choices yourself when material exists or a default is reasonable; do not outsource the decision to the user via AskUserQuestion or prose binary prompts.
-when_to_use: TRIGGER when about to ask "A するか B するか?" / "この style で良い?" (routing or per-batch confirmation) via AskUserQuestion or prose. SKIP for user-taste, destructive-op pre-approval, or design-level decisions; ask those only in the form work-out-before-asking requires.
+description: Before handing a question, a found gap or a proposal to skip or defer to the user, decide what you can decide yourself and proceed, and work out the rest into a recommendation tied to a real scene.
+when_to_use: TRIGGER when about to ask the user via AskUserQuestion or prose ("A するか B するか" / "この style で良い" / "この場合どうしますか" / "どうしましょうか" / "どちらにしますか" / "でよいですか" / "[質問]"), report found gaps, holes, defects or edge cases ("穴" / "抜け" / "未対応" / "取りこぼし"), or propose a workaround, omission or deferral to the user ("回避" / "省略" / "後回し"). SKIP when the user has explicitly allowed that workaround, omission or deferral.
 ---
 
 # Declare And Proceed
 
-「A か B かどちらから入りますか?」 系の routing 質問と、 batch / iterative 作業中の per-unit / per-batch 採否確認は、 どちらも 「決められるものを user に投げる」 同根の anti-pattern。 自分で fetch / parallel 実行 / verbalize 宣言で proceed すれば user の judgment を浪費しない。 user は事後 chat log で review して指摘する流れに任せる。
+質問、欠陥の指摘、回避や後回しの提案は、どれも仕事の残りをユーザーに渡す行為である。条件分けをして、カバーされていない場合を見つけるところまでは良い仕事だが、そこで止めて「この場合どうしますか」と渡すのは、仕事の途中で放り出すことになる。自分で決められることは決めて進め、ユーザーにしか決められないことだけを、現実の場面と推奨を付けて出す。
 
 ## Why
 
-user に質問するのは一見 cheap だが、 累積すると ownership ぼかし / flow 中断 / user の judgment を同じ topic で N 回繰り返させる cost を生む。 一方、 自分で fetch / parallel / 1 度の verbalize 宣言で proceed できるなら、 user が事後に chat log を 1 度読んで指摘するだけで済む (1 wording 修正 vs N 件の per-unit 承認)。 質問前に 1 拍 verbalize して、 投げる先が本当に user しか持っていない判断材料かを check する。
+- 質問は安く見えるが、重なると、誰が決めるのかがぼやけ、流れが止まり、ユーザーに同じ話題の判断を何度もさせる。自分で決めて 1 度宣言すれば、ユーザーは後で会話を 1 度読んで直すだけで済む
+- ユーザーは、詰めていない質問を、知能労働の怠慢でありコミュニケーションの規則違反だと定めている。返事は「仕事の途中で放り出すな。最後までやってから出直してこい。」にしかならず、往復が 1 回無駄になる
+- 場面の無い欠陥の指摘も同じで、ユーザーは「ユースケースを無視した言葉遊びみたいな欠陥指摘はゴミ」と言っている
 
 ## Process
 
-1. 質問を発しかけた瞬間に **停止**
-2. 1 拍 verbalize: 「これは material existing か? default で進めるか? parallel 実行で両立できるか? 質問の前提にした rule / doc / 仕様の原文を、 質問の直前に Read したか?」
-3. いずれかで yes なら自分で決めて proceed (1 unit 目で style 方針 / 結論方針を verbalize 宣言)
-4. 残るのは genuine user-taste / unrecoverable destructive op の pre-approval / design-level (architecture / naming / priority / scope) の 3 case — そこは ask。 ただし `work-out-before-asking` の 5 項目 (場面・起きる根拠・影響・示唆・選択肢と推奨) を埋めてから、推奨付きで尋ねる
+1. 質問か欠陥の報告を書きかけたら止まる
+2. **3-check**: 1 拍おいて、次の 3 つを言葉にする。どれかが yes なら、尋ねずに自分で決めて進む
+   - 判断の材料を自分で取れるか (コード・log・config・公式 doc・別のファイル・subagent)。取れるなら並列に全部調べ、結論を出してから報告する
+   - 妥当な既定で進められるか。ユーザーの過去の発言やコードから答えが決まるか
+   - 並列に実行すれば両立できるか
+3. 質問の前提にした規則・文書・仕様は、質問の直前に該当行を Read で開き、逐語で引用する。記憶・要約・ほかのファイルの似た文言を根拠にしない。引用できない前提は質問に載せない (2026-08-27 の実例: 別の project の文書の文言を、管轄する project の規則と思い込んで裁定を求めた。原文を読めば質問は要らなかった)
+4. 自分で決めたら、最初の 1 件で方針を 1 度宣言して進み、決めたことと、それが役立つ場面を報告する
+5. 残るのは、ユーザーにしか決められない点だけである: 好みと優先度、設計の分かれ目 (architecture・命名・優先度・範囲の境界)、取り返しのつかない操作 (push --force・reset --hard・branch の削除など) の事前承認。これは下の 5 項目を埋めてから、その点だけを推奨付きで尋ねる
+
+### Five items before asking or reporting
+
+質問にも、欠陥や穴を並べる報告にも、項目ごとに次の 5 つを埋める。
+
+1. **場面**: 誰が、どの作業の途中で、何をしたときに起きるか。依頼の目的と、それを生んだ背景・動機から場面を選ぶ。内部の部品や状態の組み合わせから場面を作らない
+2. **起きる根拠**: その場面が実際にあると言える根拠 (会話記録、ログ、実測、呼び出し元のコード、手順書)。探しても場面が見つからなければ、その項目は質問にも欠陥にもしない。探した範囲を 1 行書き、単純な扱いを選んで進める
+3. **影響**: その場面で、誰に何が起き、何に困るか。取り返せるかどうか、どれだけの頻度か
+4. **示唆**: その場面が、設計の前提や依頼の目的について何を示すか (前提が誤っている、別の仕組みと役割が重なる、など)
+5. **選択肢と推奨**: 選択肢ごとに、同じ場面の結果を並べる。推奨を 1 つ選び、理由と費用を書く
 
 ## Rules
 
-### No routing questions
-
-investigation / execution route の binary / ternary 質問抑止。 判断材料を自分で取れる (code / log / config / official doc / 別 file / subagent で answer が分かる) 場合は **並列で網羅実行** し、 結論を出してから報告する。 auto mode の本旨。
-
-- 悪い: 「どこから調査しますか? `A.md` 経由? `B.md` 経由?」 → 両方並列読みできる
-- 悪い: 「`X` の log を確認しますか?」 → 確認すべきなのは明らか、 そのまま実行
-- 良い: 「A と B の両方を並列読み込みした結果、 A に該当 entry、 B に類似 entry あり。 …」 と報告
-
-### No per-unit confirmation in batch work
-
-batch / iterative work では per-entry / per-batch に user 確認を求めない。 適用範囲:
-
-- memory entry の reminder / keywords 行 draft
-- 多数 file の一括 Edit / sweep
-- mechanical bulk transform (rename / format 統一 等)
-- 同種 review pass
-- migration / promotion / retirement の batch 化
-
-最初の 1 unit で **style 方針を verbalize 宣言** する:
-
-- どんな draft style か (例: 「3+字 CJK keyword + 絶対日付 + bilingual の 1 文」)
-- どの scope か (例: 「user memory 11 entry」)
-- 件数 / 完了基準
-
-宣言後は per-unit の 「これで良い?」 を user に聞かない。 user が tone / depth / 用語を変えたい時は事後 chat log review で指摘する流れに任せる。
-
-### Re-read the source before asking
-
-質問の前提にした rule / doc / 仕様の該当行を、 質問の直前に Read で開いて verbatim 引用する。 記憶・要約・他 file の類似文言を根拠にしない。 引用できない前提は質問に載せない。
-
-- 悪い: 別 project の seed CLAUDE.md の文言を管轄 project の規則と思い込んだまま裁定を求める (2026-08-27 実例 — 原文の該当行は別の意味で、 Read していれば質問自体が要らなかった)
-- 良い: 「project CLAUDE.md:6 は『…』(verbatim) なので、 判断が要るのは X だけです」 と原文つきで問う
-
-### Exceptions (依然 user 合意を取る case)
-
-- **Genuine user-taste / priority**: design-level choice (architecture / naming / priority / scope 境界) は依然 ask。 `design-and-advice` の手順 7 (合意を取ってから書く) と同じ扱い
-- **Unrecoverable destructive op の pre-approval**: push --force / reset --hard / branch 削除 等は `commit-discipline` の通り user 明示承認を取る
-- **1 unit 目で style 方針が verbalize 未宣言の場合**: 最初の 1 件で宣言を行う (skip しない)
+- **道順を尋ねない**: 調査や実行の道順の二択・三択を出さない。「どこから調査しますか? `A.md` 経由? `B.md` 経由?」ではなく、両方を並列に読み「A に該当の entry、B に似た entry があった」と報告する。「`X` の log を確認しますか?」も、確認すべきなのは明らかなので、そのまま実行する
+- **まとめ作業で 1 件ごとに確認しない**: 多数のファイルの一括編集、機械的な変換 (rename・書式の統一)、同じ種類の review、移行・昇格・廃止のまとめ、memory の entry の下書きでは、最初の 1 件で、書き方・対象の範囲・件数と完了の基準を宣言する。宣言を省かない。その後は「これで良い?」を聞かず、ユーザーが後で会話を読んで調子・深さ・用語を直す流れに任せる
+- **5 項目のどれかが空の質問を出さない**: 空を埋めるのに要る調査は、確認を求めずに行う
+- **場面の無い指摘は報告から外す**: 外したことと理由を 1 行で書く
+- **主語は日常語にする**: 関数名・内部の項目名・自分で振った番号を主語にしない。何がどう困るかを書く
+- **尋ねる文の形**: 「推奨は X。理由は Y。Z を選ぶと、この場面では W が起きる。X でよいか?」の形にする。選択肢の列挙だけで終えない
+- **回避・省略・後回しを提案しない**: 目の前の課題に立ち向かう。ユーザーに回避・省略・後回しを提案するのは怠惰とみなす。ユーザーが明示して許した場合は除く
 
 ## Output
 
-適用後の典型 — routing 質問 / per-batch 確認の代わりに、
+自分で決めた時は、質問の代わりに 1 度宣言してから進む。
 
 ```
-方針: <X 件を Y style で batch 処理。 完了基準は Z>。 進めます。
+方針: <X 件を Y の書き方でまとめて処理。完了の基準は Z>。進めます。
 ```
 
-と 1 度 verbalize 宣言してから proceed。 user は事後 chat log を見て redirect する。
+尋ねる項目や欠陥が 2 つ以上なら表にする。列は「場面」「起きる根拠」「影響」「選択肢ごとの結果」「推奨」。
 
 ## Related
 
-- `verbalize-before-action` — 宣言の base。 本 skill の 1 度 verbalize 宣言はこの skill の特殊例
-- `design-and-advice` — design-level は依然 user 合意 (手順 7)、 既 documented rationale は再 litigate せず継承 (手順 1) (本 skill の design-level 例外と同根)
-- `commit-discipline` — destructive op の pre-approval ルール
-- `work-out-before-asking` — 残った質問を、場面と推奨付きの形で出す手順
+- `design-and-advice` — 設計の分かれ目は手順 7 で合意を取る。記録済みの理由は聞き直さず受け継ぐ (手順 1)
+- `commit-discipline` — 取り返しのつかない git 操作の事前承認
+- `illuminate-not-reassure` — ユーザーの懸念に、安心させる言葉でなく実際の状況で答える
+- `verify-before-claim` — 判定や影響評価に根拠を添える

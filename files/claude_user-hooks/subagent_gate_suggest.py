@@ -6,7 +6,7 @@ advisory を出す。 does NOT decide for the LLM — option-space を surface �
 だけで、 5 条件 (a-e) の判定は LLM が行う。
 
 Patterns: compound 形のみ requiring (false positive 抑制目的)。
-subagent-gate skill (5 条件 a-e) の mechanical proxy。
+tool-role-delegation skill の手順 1 (5 条件 a-e) の mechanical proxy。
 
 Exit:
   0: 常に exit 0 (fail-open)。 detect 時のみ stdout に JSON 出力、 他は silent。
@@ -68,7 +68,7 @@ def _emit_advisory(matched: str) -> None:
     # context の冗長性は trim 抑止のため意図的に残す。
     context = (
         f"subagent-gate (suggest): user 要求に 「{matched}」 を検出しました。 "
-        f"subagent-gate skill 5 条件 (a-e) のうち (b) large output / "
+        f"tool-role-delegation skill の 5 条件 (a-e) のうち (b) large output / "
         f"(c) 3+ query 探索 / (a) 並列実行 のいずれかに該当する可能性が "
         f"あります。 main で直接 Read / Grep を連発するよりも、 Agent tool "
         f'で `investigator` agent (`subagent_type: "investigator"`、 `sonnet`・effort xhigh、 '

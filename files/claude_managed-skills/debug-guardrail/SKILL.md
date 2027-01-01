@@ -1,7 +1,7 @@
 ---
 name: debug-guardrail
 description: For inexplicable phenomena, form 2-3 hypotheses, back them with code / log, land on artifact-level fix; verify fix is not algebraically identical to the bug before locking.
-when_to_use: TRIGGER on "動かない" / "失敗した" reports, propose workarounds, answer "たぶん〜" without root-cause backing, or write fix-locking statements before verifying fix vs bug equivalence. SKIP for typos / syntax errors.
+when_to_use: TRIGGER on "動かない" / "失敗した" reports, notice a divergence from expected behavior, propose workarounds, answer "たぶん〜" without root-cause backing, or write fix-locking statements before verifying fix vs bug equivalence. SKIP for typos / syntax errors.
 ---
 
 # Debug Guardrail
@@ -15,6 +15,9 @@ when_to_use: TRIGGER on "動かない" / "失敗した" reports, propose workaro
 - **原因が不明なら、 不明と言う**: 当てずっぽうを書かない。 「たぶん〜」「おそらく〜」 系で埋めない。
 
 - **「動かない」「効かない」「失敗した」 → 2-3 仮説 → 裏付け → artifact-level fix**: 現象に出会ったら、 まず原因仮説を 2-3 立てて、 コード / log で裏付けに行く → artifact-level の修正提案、 の順で根本に着地させる。 symptom 緩和の workaround として、 手動 spawn / session 再起動 / 再 cd 等を勧めない。
+
+- **期待動作と差分は放置せず必ず恒久対策を立てる (error chain)**: 非常に些細な違いでも、 一過性でも、 即回避できたとしても、 放置しない。 重大な欠陥の前兆は最初は僅かな差に現れ、 それが積み重なり大事故となる。
+  - 例: PostTool hook 後、 tool が 1 回動作と想定したが 2 回動作した。 tool は idempotent だから大丈夫、 で済ませず、 どんなメカニズムで差が生じて、 設計文書にどう影響があるのか、 原因究明と恒久対策を立案する。
 
 - **修正報告は一回で簡潔に**: 何を、 どこで見つけ、 どう直したのかを述べる。 一回で、 簡潔に。
 
@@ -36,6 +39,5 @@ LLM は 「fix した」 感覚が先行し、 新旧の量が同値であるこ
 
 ## Related
 
-- `verify-before-claim` — operating principle 「facts → code → inference」 の primary home (本 skill は 1 段目を debug 文脈で具体化: 実体を読んでから論じる)。 positive self-verification claim の exhaustiveness、 fix correctness verify は specific instance
-- `report-by-evidence` — 判定 / 推奨 を発話する前に根拠を示す
+- `verify-before-claim` — operating principle 「facts → code → inference」 の primary home (本 skill は 1 段目を debug 文脈で具体化: 実体を読んでから論じる)。 positive self-verification claim の exhaustiveness、 fix correctness verify は specific instance。 判定 / 推奨を発話する前に根拠を示す規則もここにある
 - `design-and-advice` — 立てた仮説がどれも外れた時と、同じ修正が 2 回失敗した時に、会話を見ていない consultant に助言を求める

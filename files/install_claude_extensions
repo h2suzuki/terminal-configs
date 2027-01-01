@@ -90,7 +90,7 @@ popd >/dev/null
 
 
 # Symlink the managed skills
-for old_skill in browser-verification consult-before-deciding design-before-patching independent-design-panel make-plan-before-coding rejection-via-actual-cost skill-and-hook-extraction-workflow temp-file-discipline; do
+for old_skill in browser-verification consult-before-deciding design-before-patching independent-design-panel make-plan-before-coding rejection-via-actual-cost report-by-evidence skill-and-hook-extraction-workflow subagent-gate temp-file-discipline verbalize-before-action work-out-before-asking; do
     target="$HOME/.claude/skills/$old_skill"
     if [ -L "$target" ] && [ "$(readlink "$target")" = "/etc/claude-code/skills/$old_skill" ]; then
         run rm "$target"

@@ -446,8 +446,12 @@ class HygieneTest(unittest.TestCase):
                 "independent-design-panel",
                 "make-plan-before-coding",
                 "rejection-via-actual-cost",
+                "report-by-evidence",
                 "skill-and-hook-extraction-workflow",
+                "subagent-gate",
                 "temp-file-discipline",
+                "verbalize-before-action",
+                "work-out-before-asking",
             )
         ]
         for old in merged:

@@ -227,7 +227,7 @@ def _deny(hit: str) -> None:
         f"両立できるか) を verbalize してください。 いずれか yes なら user に投げず自分で "
         f"決め、 1 unit 目で方針を宣言して proceed します。 genuine な user-taste / "
         f"design-level (architecture / naming / priority / scope) / 不可逆 destructive op "
-        f"の pre-approval なら、 skill invoke 後そのまま AskUserQuestion が通ります "
+        f"の pre-approval なら、 skill の 5 項目を埋めた形で AskUserQuestion を出し直せば通ります "
         f"(hook 自身は質問を変更しません)。"
     )
 
