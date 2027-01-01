@@ -18,8 +18,7 @@ Grep:
   code signal あり ＆ pattern が text 検索                     -> ALLOW (grep の領分)
   code signal あり ＆ pattern が symbol/call ＆ certain        -> DENY
       certain = type が code 言語 (明示的 code 検索宣言)
-      symbol -> codegraph_search / codegraph_explore、 call -> codegraph_callers /
-      codegraph_callees / codegraph_impact へ誘導
+      symbol / call とも codegraph_explore へ誘導
   code signal あり ＆ pattern が symbol/call ＆ suspected      -> ADVISORY
       suspected = glob/path だけが code を示し type 明示なし
 
@@ -418,9 +417,8 @@ def _deny_symbol() -> None:
 def _deny_call() -> None:
     _emit_deny(
         f"{SENTINEL} この Grep は呼出箇所 (call) の検索に見えます (識別子 + 開き括弧)。 "
-        f"codegraph は呼出関係を辿れるので、 `mcp__codegraph__codegraph_callers` "
-        f"(呼出元) / `codegraph_callees` (呼出先) / `codegraph_impact` (変更波及) を "
-        f"使ってください。 単なる文字列検索だった / codegraph が未 index なら、 同じ "
+        f"codegraph は呼出関係と変更の波及も返すので、 `mcp__codegraph__codegraph_explore` に "
+        f"symbol 名を渡してください。 単なる文字列検索だった / codegraph が未 index なら、 同じ "
         f"Grep をそのまま再実行すれば通ります (本 gate は 1 turn に 1 回だけ案内します)。"
     )
 
@@ -567,7 +565,8 @@ class GateTest(unittest.TestCase):
 
     def test_grep_deny_call_with_type(self):
         r = self._deny(self._run("Grep", {"pattern": "render(", "type": "ts"}))
-        self.assertIn("codegraph_callers", r)
+        self.assertIn("codegraph_explore", r)
+        self.assertNotIn("codegraph_callers", r)
 
     # --- Grep FP regression (codex adversarial review) ---
     def test_grep_allow_def_keyword_phrase(self):
