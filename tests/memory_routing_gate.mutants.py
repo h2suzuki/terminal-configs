@@ -43,36 +43,43 @@ MUTANTS = {
 }
 
 
-def run_tests(hooks_dir: str) -> bool:
-    proc = subprocess.run(
-        [sys.executable, os.path.join(hooks_dir, "memory_routing_gate.test.py")],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=600,
-    )
+def run_tests(source: str) -> bool:
+    """Run the contract tests against source, laid out as in the repository."""
+    with tempfile.TemporaryDirectory() as tmp:
+        hooks = os.path.join(tmp, "files", "claude_managed-hooks")
+        tests = os.path.join(tmp, "tests", "claude_managed-hooks")
+        shutil.copytree(HOOKS, hooks, ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(tests)
+        with open(
+            os.path.join(hooks, "memory_routing_gate.py"), "w", encoding="utf-8"
+        ) as handle:
+            handle.write(source)
+        proc = subprocess.run(
+            [sys.executable, shutil.copy(TESTS, tests)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=600,
+        )
     return proc.returncode == 0
 
 
 def main() -> int:
     with open(GATE, encoding="utf-8") as handle:
         source = handle.read()
+    if not run_tests(source):
+        print("the tests fail without a mutant, so no kill would mean anything")
+        return 1
     survivors = []
     for name, (seam, mutated) in MUTANTS.items():
         if source.count(seam) != 1:
             print(f"{name}: seam not found exactly once -> delivery rejected")
             survivors.append(name)
             continue
-        with tempfile.TemporaryDirectory() as tmp:
-            shutil.copy(TESTS, os.path.join(tmp, "memory_routing_gate.test.py"))
-            path = os.path.join(tmp, "memory_routing_gate.py")
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(source.replace(seam, mutated))
-            os.chmod(path, 0o755)
-            killed = not run_tests(tmp)
-            print(f"{name}: {'killed' if killed else 'SURVIVED'}")
-            if not killed:
-                survivors.append(name)
+        killed = not run_tests(source.replace(seam, mutated))
+        print(f"{name}: {'killed' if killed else 'SURVIVED'}")
+        if not killed:
+            survivors.append(name)
     print(f"survivors={len(survivors)}/{len(MUTANTS)}")
     return 1 if survivors else 0
 

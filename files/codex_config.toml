@@ -137,6 +137,12 @@ type = "command"
 command = "python3 /etc/claude-code/hooks/sandbox_shadow_nudge.py --codex"
 timeout = 10
 
+# Refuses a commit that names the user in its message or files, as in Claude Code.
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "python3 /etc/claude-code/hooks/deny_names_in_commit.py"
+timeout = 10
+
 [[hooks.PostToolUse]]
 matcher = "^(Bash|exec_command|shell_command)$"
 
