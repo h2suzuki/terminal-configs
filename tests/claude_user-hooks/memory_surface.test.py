@@ -309,7 +309,7 @@ class CodexHookTest(unittest.TestCase):
         return code, out.getvalue(), surface
 
     def test_memory_hit_adds_context_without_blocking(self):
-        payload = {"prompt": "agent_coord", "model": "gpt-6.1-sol", "session_id": "s1"}
+        payload = {"prompt": "agent_coord", "model": "gpt-6.2-sol", "session_id": "s1"}
         code, output, surface = self.run_hook(payload, "Review purpose first")
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -321,7 +321,7 @@ class CodexHookTest(unittest.TestCase):
                 }
             },
         )
-        surface.assert_called_once_with(payload, "gpt-6.1-sol")
+        surface.assert_called_once_with(payload, "gpt-6.2-sol")
 
     def test_no_hit_is_silent(self):
         code, output, _ = self.run_hook({"prompt": "hello"}, None)
@@ -524,6 +524,41 @@ class ModelTagTest(unittest.TestCase):
         ok = self.ok("claude-opus-4-8")
         self.assertTrue(ok("/m/other.md"))
         self.assertFalse(ok("/m/major.md"))
+        self.assertFalse(self.ok("claude-opus-5")("/m/other.md"))
+
+    def test_major_drops_only_the_minor_number(self):
+        cases = {
+            "opus-4.8": "opus-4",
+            "opus-5": "opus-5",
+            "fable-5.2": "fable-5",
+            "gpt-6.1-sol": "gpt-6-sol",
+            "gpt-6.3-astra": "gpt-6-astra",
+            "gpt-6-luna": "gpt-6-luna",
+            "opus-4.8[safety-eval]": "opus-4[safety-eval]",
+        }
+        for model, major in cases.items():
+            self.assertEqual(ms._model_major(model), major, model)
+
+    def test_codex_tags_cover_the_minors_of_their_own_family_only(self):
+        self.con.executemany(
+            "INSERT INTO entry_models(file_path, project_id, models, last_modified)"
+            " VALUES (?, ?, ?, 0)",
+            [
+                ("/m/sol.md", PROJECT, "gpt-6-sol"),
+                ("/m/astra.md", PROJECT, "gpt-6-astra"),
+            ],
+        )
+        ok = self.ok("gpt-6.2-sol")
+        self.assertTrue(ok("/m/sol.md"))
+        self.assertTrue(ok("/m/raw.md"))
+        self.assertFalse(ok("/m/astra.md"))
+        ok = self.ok("gpt-6.3-astra")
+        self.assertTrue(ok("/m/astra.md"))
+        self.assertFalse(ok("/m/sol.md"))
+        self.assertFalse(ok("/m/raw.md"))
+        ok = self.ok("gpt-6-luna")
+        self.assertFalse(ok("/m/sol.md"))
+        self.assertFalse(ok("/m/astra.md"))
 
     def test_untagged_entry_keeps_the_default_tag(self):
         self.assertTrue(self.ok(ms.MODELS_DEFAULT)("/m/untagged.md"))
