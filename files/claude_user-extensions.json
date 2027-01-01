@@ -3,7 +3,7 @@
     "PreToolUse": [
       {
         "matcher": "Bash",
-        "hooks": [ { "type": "command", "command": "~/.claude/hooks/check_commit_author.py h2suzuki@gmail.com" } ]
+        "hooks": [ { "type": "command", "command": "~/.claude/hooks/check_commit_author.py" } ]
       },
       {
         "matcher": "AskUserQuestion",

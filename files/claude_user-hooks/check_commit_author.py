@@ -2,10 +2,10 @@
 """
 check_commit_author hook for Claude Code.
 
-PreToolUse hook on Bash. On `git commit`, verifies the target repo's
-effective `user.email` equals the expected email (argv[1]); blocks on
-mismatch OR unset. Expected email is passed in (not hardcoded) so the
-script stays generic; the user-specific value lives in settings.json.
+PreToolUse hook on Bash. On `git commit`, verifies the author email equals
+the expected one: `git config --global user.email`, or the target repo's
+own `user.email` when no global one is set. Blocks on mismatch, or when
+neither is set. The address comes from git alone, never from settings.
 
 Effective-email precedence (matches git's own rules):
   1. GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL env var
@@ -19,7 +19,7 @@ Exit:
   0: command not git commit, OR email matches expected
   2: email mismatch or unset (commit blocked; stderr fed to Claude)
 
-Always exits 0 on any parse / matcher error (fail-open).
+Always exits 0 on any parse / matcher / git error (fail-open).
 """
 
 from __future__ import annotations
@@ -57,22 +57,20 @@ ENV_EMAIL_RE = re.compile(r"\b(?:GIT_AUTHOR_EMAIL|GIT_COMMITTER_EMAIL)=([^\s;&|]
 C_PATH_RE = re.compile(r"\bgit\b(?:\s+-\S+(?:[ =]\S+)?)*\s+-C\s+(\S+)")
 
 
-def _git_user_email(target: str, payload_cwd: str | None) -> str | None:
+def _git_user_email(target: str, *scope: str) -> str | None:
+    """`user.email` as seen from target: "" when unset, None when git cannot answer."""
     try:
         result = subprocess.run(
-            ["git", "-C", target, "config", "user.email"],
+            ["git", "-C", target, "config", *scope, "user.email"],
             capture_output=True,
             text=True,
             timeout=5,
-            cwd=payload_cwd or None,
             check=False,
         )
-        if result.returncode == 0:
-            v = result.stdout.strip()
-            return v if v else None
-        return None
     except (OSError, subprocess.TimeoutExpired):
         return None
+    # `git config` exits 1 for an unset key; anything else is a failure, not "unset"
+    return result.stdout.strip() if result.returncode in (0, 1) else None
 
 
 def _resolve(path: str, payload_cwd: str | None) -> str:
@@ -112,7 +110,7 @@ def _resolve_placeholder(val: str, contents: list[str]) -> str:
     return val
 
 
-def _run(payload: dict, expected_email: str) -> int:
+def _run(payload: dict) -> int:
     if not isinstance(payload, dict):
         return 0
     if payload.get("tool_name") != "Bash":
@@ -136,54 +134,62 @@ def _run(payload: dict, expected_email: str) -> int:
         # No known cwd: fail-open rather than validate against the hook's own cwd.
         return 0
 
-    # Effective author email in git's precedence; inspect `stripped` so quoted
-    # `-m` patterns don't false-trigger; resolve placeholders to real content.
-    env_match = ENV_EMAIL_RE.search(stripped)
-    override_match = INLINE_EMAIL_OVERRIDE_RE.search(stripped)
     c_path_match = C_PATH_RE.search(stripped)
-    actual: str | None
-    if env_match:
-        actual = _resolve_placeholder(env_match.group(1), quoted_contents).strip("'\"")
-    elif override_match:
-        actual = _resolve_placeholder(override_match.group(1), quoted_contents).strip(
-            "'\""
-        )
-    else:
-        raw_target = (
-            _resolve_placeholder(c_path_match.group(1), quoted_contents)
-            if c_path_match
-            else payload_cwd
-        )
-        target = _resolve(raw_target, payload_cwd)
-        # If target doesn't exist, let git itself produce the real error.
-        if not os.path.isdir(target):
-            return 0
-        actual = _git_user_email(target, payload_cwd)
-    if actual == expected_email:
+    raw_target = (
+        _resolve_placeholder(c_path_match.group(1), quoted_contents)
+        if c_path_match
+        else payload_cwd
+    )
+    target = _resolve(raw_target, payload_cwd)
+    # If target doesn't exist, let git itself produce the real error.
+    if not os.path.isdir(target):
+        return 0
+    # --includes: an identity kept in an included file is still the global one
+    global_email = _git_user_email(target, "--global", "--includes")
+    repo_email = _git_user_email(target)
+    if global_email is None or repo_email is None:
         return 0
 
+    # Effective author email in git's precedence; inspect `stripped` so quoted
+    # `-m` patterns don't false-trigger; resolve placeholders to real content.
+    override = ENV_EMAIL_RE.search(stripped) or INLINE_EMAIL_OVERRIDE_RE.search(
+        stripped
+    )
+    actual = (
+        _resolve_placeholder(override.group(1), quoted_contents).strip("'\"")
+        if override
+        else repo_email
+    )
+    expected = global_email or repo_email
+    if expected and actual == expected:
+        return 0
+
+    if not expected:
+        sys.stderr.write(
+            f"commit author unset in {target}: no user.email is configured.\n"
+            "Fix: ask the user for the address, then run "
+            "`git config --global user.email <address>` as its own Bash call.\n"
+            "Blocking commit.\n"
+        )
+        return 2
     sys.stderr.write(
-        f"commit author mismatch in {payload_cwd}:\n"
+        f"commit author mismatch in {target}:\n"
         f"  effective user.email = {actual or '(unset)'}\n"
-        f"  expected user.email  = {expected_email}\n"
-        f"Fix: run `git config user.email '{expected_email}'` as its own Bash call in {payload_cwd}  "
-        f"(or set globally: git config --global user.email '{expected_email}')\n"
+        f"  expected user.email  = {expected} (git config)\n"
+        "Fix: drop the env / `-c` override, or run `git config --unset user.email` "
+        f"as its own Bash call in {target} so the global value applies.\n"
         "Blocking commit.\n"
     )
     return 2
 
 
 def main() -> int:
-    if len(sys.argv) < 2 or not sys.argv[1]:
-        # No expected email configured: fail open (cannot validate).
-        return 0
-    expected_email = sys.argv[1]
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except Exception:
         return 0
     try:
-        return _run(payload, expected_email)
+        return _run(payload)
     except Exception:
         return 0
 
