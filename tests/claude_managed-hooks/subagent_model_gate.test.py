@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -78,7 +79,7 @@ class ModelGateTest(unittest.TestCase):
             "permissionDecisionReason"
         ]
         self.assertIn('`subagent_type: "consultant"`', reason)
-        self.assertIn("consult-before-deciding", reason)
+        self.assertIn("design-and-advice", reason)
 
     def test_denial_sends_reviews_to_opus(self):
         """Claim 1 corollary: the skills review on Opus, so the refusal must not offer a smaller model for it."""
@@ -241,8 +242,21 @@ class ConsultantDefinitionTest(unittest.TestCase):
             )
         self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
 
+    def test_consultant_points_to_a_file_that_is_deployed(self):
+        """The agent reads the order of choices and the principles by path, so the path must lead to a skill file."""
+        prefix = "/etc/claude-code/skills/"
+        with open(self.PATH, encoding="utf-8") as f:
+            (path,) = re.findall(prefix + r"[\w./-]+\.md", f.read())
+        source = os.path.join(
+            os.path.dirname(HOOK),
+            "..",
+            "claude_managed-skills",
+            path.removeprefix(prefix),
+        )
+        self.assertTrue(os.path.isfile(source), source)
+
     def test_one_skill_owns_the_consultant_spawn(self):
-        """Two skills that both start designers fired together, so only consult-before-deciding spells out the spawn."""
+        """Two skills that both start designers fired together, so only design-and-advice spells out the spawn."""
         skills = os.path.join(os.path.dirname(HOOK), "..", "claude_managed-skills")
         owners = []
         for name in sorted(os.listdir(skills)):
@@ -251,7 +265,7 @@ class ConsultantDefinitionTest(unittest.TestCase):
             self.assertNotIn('subagent_type: "Plan"', text, name)
             if 'subagent_type: "consultant"' in text:
                 owners.append(name)
-        self.assertEqual(owners, ["consult-before-deciding"])
+        self.assertEqual(owners, ["design-and-advice"])
 
 
 if __name__ == "__main__":

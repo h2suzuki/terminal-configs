@@ -90,7 +90,7 @@ popd >/dev/null
 
 
 # Symlink the managed skills
-for old_skill in browser-verification independent-design-panel skill-and-hook-extraction-workflow temp-file-discipline; do
+for old_skill in browser-verification consult-before-deciding design-before-patching independent-design-panel make-plan-before-coding rejection-via-actual-cost skill-and-hook-extraction-workflow temp-file-discipline; do
     target="$HOME/.claude/skills/$old_skill"
     if [ -L "$target" ] && [ "$(readlink "$target")" = "/etc/claude-code/skills/$old_skill" ]; then
         run rm "$target"
@@ -217,7 +217,7 @@ run claude plugin install pyright-lsp@claude-plugins-official
 run claude plugin install security-guidance@claude-plugins-official
 run claude plugin disable security-guidance@claude-plugins-official
 
-# The base setup deploys this skill; the copy from claude.ai is for cloud sessions (fails if not synced)
+# design-and-advice replaced this skill; the copy on claude.ai stays off here (fails if not synced)
 claude plugin disable design-before-patching@synced
 
 # Agent-browser

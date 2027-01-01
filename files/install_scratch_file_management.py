@@ -78,7 +78,11 @@ def install(source, root):
             if path.is_dir() and not any(path.iterdir()):
                 path.rmdir()
     for name in (
+        "consult-before-deciding",
+        "design-before-patching",
         "independent-design-panel",
+        "make-plan-before-coding",
+        "rejection-via-actual-cost",
         "skill-and-hook-extraction-workflow",
         "temp-file-discipline",
     ):

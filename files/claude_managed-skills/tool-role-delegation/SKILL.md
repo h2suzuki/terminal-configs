@@ -12,7 +12,7 @@ codegraph・scout subagent・investigator subagent・consultant subagent・imple
 
 1. **検索は codegraph を優先**: コード探索は codegraph を Grep / Read より先に使う。既知の symbol やファイルを1〜2回の問い合わせで確かめるだけなら Claude が直接行う。対象は決まっているが結果が大きい検索・抜き出し・要約は `subagent_type: "scout"` に任せる。定義で `haiku` (現在は Haiku 5.5)・effort max・編集不可に固定しているので `model` は渡さない。渡す入力は 100K token を十分下回る量に絞る。
 2. **調査は investigator に任せる (既定)**: 複数ファイルや複数の情報源にまたがる調査、不具合の原因の追跡、使用箇所の洗い出し、公式ドキュメント・upstream issue・配備状況の確認は `subagent_type: "investigator"` で起動する。定義で `sonnet` (Claude Code が指す最新の Sonnet)・effort xhigh・編集不可に固定しているので `model` は渡さない。問いと調べる範囲は Claude が書き、返った所見は根拠の箇所を自分で開いて確かめてから結論に使う。
-3. **設計と助言は consultant (Fable) が出し、Claude が決めて仕様・指示を書く (既定)**: 仕組み・構成・方針など案を比べて選ぶ設計と、進め方に迷った時の助言は、`consultant` agent (定義で `fable`・effort high・編集不可に固定) に出させる。相談するかどうか・何体に頼むか・依頼書の書き方・返った案の扱いは `consult-before-deciding` が決めるので、この skill からは起動しない。採否を決めた後、何を作るか・どう直すか・受入基準を Claude が明文化する。implementer への依頼文は目的・触ってよい範囲・完了条件・禁止事項 (commit しない等) を含める。
+3. **設計と助言は consultant (Fable) が出し、Claude が決めて仕様・指示を書く (既定)**: 仕組み・構成・方針など案を比べて選ぶ設計と、進め方に迷った時の助言は、`consultant` agent (定義で `fable`・effort high・編集不可に固定) に出させる。相談するかどうか・何体に頼むか・依頼書の書き方・返った案の扱いは `design-and-advice` が決めるので、この skill からは起動しない。採否を決めた後、何を作るか・どう直すか・受入基準を Claude が明文化する。implementer への依頼文は目的・触ってよい範囲・完了条件・禁止事項 (commit しない等) を含める。
 4. **実装とテストは implementer に任せる (既定)**: 仕様が決まったコード変更、テストの作成と実行、lint・型検査の指摘の修正は `subagent_type: "implementer"` で起動する。定義で `sonnet`・effort xhigh に固定しているので、`model` は次の機械的な変更の時だけ渡す。担い手は「直接か → Haiku か → 残りは Sonnet」の順に決める。
    - **直接**: 直す場所を既に読んでいて、編集だけで終わり、検査して直す往復が要らない数行の修正と、文書だけの編集は Claude が直接行ってよい
    - **Haiku** (`model: "haiku"`・`effort: "xhigh"` を渡す): 次の 3 つがすべて当てはまる変更。(a) 触るファイルをすべて path で書け、変更後の姿を、そのままの文字か機械的な規則 (置換・移動・削除・既にある 1 例と同じ形の繰り返し・検査道具が示した直し方) で依頼文に書き切れる。(b) 合否が、既にある命令 (テスト・lint・型検査・grep の件数) の結果だけで決まり、新しいテストを書かない。(c) 手順 6 の高リスクに触れない
@@ -46,6 +46,5 @@ codegraph・scout subagent・investigator subagent・consultant subagent・imple
 
 - `subagent-gate` — subagent を起動する条件と model・effort の選び方。investigator は条件 (c)、implementer は条件 (e)。
 - `codex-delegation` — Codex を使うと決まった後の lifecycle (発注書・worktree 隔離・監視・受け入れ)。
-- `make-plan-before-coding` — implementer に渡す仕様の明文化はこの skill の設計合意に依拠。
-- `consult-before-deciding` — consultant に相談する場面・規模 (1 体か panel か)・依頼書の書き方・返った案の扱い。
+- `design-and-advice` — consultant に相談する場面・規模 (1 体か panel か)・依頼書の書き方・返った案の扱い。implementer に渡す仕様の明文化は、この skill の手順 7 の設計合意に依拠。
 - `writing-code` — 永続ファイル汎用 rule (「No dangling-prone references in persistent files」 等)。

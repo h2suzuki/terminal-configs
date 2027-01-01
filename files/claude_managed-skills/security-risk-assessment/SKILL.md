@@ -86,7 +86,7 @@ Table I-2 リスクの段階 (行: 総合の起こりやすさ、列: 被害の�
 
 - `report-by-evidence` — 判定や影響評価に根拠を添える規則
 - `verify-before-claim` — 断定の前に一次ソースで裏を取る規則
-- `rejection-via-actual-cost` — 案を退ける理由を実際の費用で述べる規則
+- `design-and-advice` — 案を退ける理由を実際の費用で述べる規則 (Rules の Rejecting an alternative)
 
 ## Sources
 

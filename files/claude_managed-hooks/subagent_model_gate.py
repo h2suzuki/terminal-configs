@@ -26,7 +26,7 @@ REASON = (
     '`subagent_type: "scout"` (定義で `haiku`・effort max に固定、 入力は 100K token 未満に絞る) '
     "を使えば `model` は不要です。 設計の起草と助言は "
     '`subagent_type: "consultant"` (定義で `fable`・effort high・編集不可に固定、 `model` は不要) '
-    "を使い、 依頼書は `consult-before-deciding` skill に従って書きます。"
+    "を使い、 依頼書は `design-and-advice` skill に従って書きます。"
 )
 MANAGED_AGENTS = "/etc/claude-code/.claude/agents"
 

@@ -441,7 +441,11 @@ class HygieneTest(unittest.TestCase):
         merged = [
             stage / "etc/claude-code/skills" / name
             for name in (
+                "consult-before-deciding",
+                "design-before-patching",
                 "independent-design-panel",
+                "make-plan-before-coding",
+                "rejection-via-actual-cost",
                 "skill-and-hook-extraction-workflow",
                 "temp-file-discipline",
             )

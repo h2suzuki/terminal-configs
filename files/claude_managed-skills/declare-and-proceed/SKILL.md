@@ -56,7 +56,7 @@ batch / iterative work では per-entry / per-batch に user 確認を求めな�
 
 ### Exceptions (依然 user 合意を取る case)
 
-- **Genuine user-taste / priority**: design-level choice (architecture / naming / priority / scope 境界) は依然 ask。 `make-plan-before-coding` の例外条件と同等
+- **Genuine user-taste / priority**: design-level choice (architecture / naming / priority / scope 境界) は依然 ask。 `design-and-advice` の手順 7 (合意を取ってから書く) と同じ扱い
 - **Unrecoverable destructive op の pre-approval**: push --force / reset --hard / branch 削除 等は `commit-discipline` の通り user 明示承認を取る
 - **1 unit 目で style 方針が verbalize 未宣言の場合**: 最初の 1 件で宣言を行う (skip しない)
 
@@ -73,6 +73,6 @@ batch / iterative work では per-entry / per-batch に user 確認を求めな�
 ## Related
 
 - `verbalize-before-action` — 宣言の base。 本 skill の 1 度 verbalize 宣言はこの skill の特殊例
-- `make-plan-before-coding` — design-level は依然 user 合意、 既 documented rationale は再 litigate せず継承 (本 skill の design-level 例外と同根)
+- `design-and-advice` — design-level は依然 user 合意 (手順 7)、 既 documented rationale は再 litigate せず継承 (手順 1) (本 skill の design-level 例外と同根)
 - `commit-discipline` — destructive op の pre-approval ルール
 - `work-out-before-asking` — 残った質問を、場面と推奨付きの形で出す手順

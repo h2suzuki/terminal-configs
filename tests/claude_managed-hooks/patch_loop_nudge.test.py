@@ -2,7 +2,7 @@
 """Tests for patch_loop_nudge.py: which histories make it speak, and that it never blocks an edit.
 
   C1  two repairing commits in a row that each add ten lines or more -> one additionalContext that names the file,
-      both commits and the design-before-patching skill
+      both commits and the design-and-advice skill
   C2  it stays silent when one of the last two repairs is small or removes lines, when there is only one, when the
       commits are not repairs, when they are older than the window, and for a file that is not in a repository
   C3  it speaks once per session and file, and again in another session
@@ -63,7 +63,7 @@ class PatchLoopNudge(unittest.TestCase):
         self.commit("gate: Fix the first hole", 12)
         self.commit("gate: Handle the second hole", 20)
         said = self.run_hook()
-        for part in ("gate.py", "Fix the first hole (+12)", "Handle the second hole (+20)", "design-before-patching"):
+        for part in ("gate.py", "Fix the first hole (+12)", "Handle the second hole (+20)", "design-and-advice"):
             self.assertIn(part, said)
 
     def test_c2_silent(self) -> None:

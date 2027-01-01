@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nudge toward the design-before-patching skill when the git history of the file shows a run of growing fixes.
+"""Nudge toward the design-and-advice skill's repeated-defects file when the git history of the file shows a run of growing fixes.
 
 PreToolUse on Write/Edit. Counts, never guesses at the edit itself: the commits of this file in the last
 14 days whose subject starts with a repairing verb. When each of the last two made the file at least ten lines
@@ -51,7 +51,7 @@ def message(path: str, fixes: list[tuple[str, int]]) -> str | None:
     listed = " / ".join(f"{subject} (+{net})" for subject, net in fixes[:3])
     return (
         f"[patch-loop] {os.path.basename(path)} は、直近 {DAYS} 日で {len(fixes)} 回直され、続けて行数が増えている: {listed}。"
-        "次の修正を書く前に `design-before-patching` skill を使い、合図を数えてから、直すか設計を替えるかを決める。"
+        "次の修正を書く前に `design-and-advice` skill の repeated-defects.md (/etc/claude-code/skills/design-and-advice/repeated-defects.md) を Read し、合図を数えてから、直すか設計を替えるかを決める。"
     )
 
 
