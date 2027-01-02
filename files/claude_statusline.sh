@@ -7,8 +7,8 @@
 #   .model.display_name
 #   .effort.level
 #   .context_window.used_percentage
-#   .rate_limits.five_hour.{used_percentage,resets_at}   (Pro/Max only)
-#   .rate_limits.seven_day.{used_percentage,resets_at}   (Pro/Max only)
+#   .rate_limits.five_hour.{used_percentage,resets_at}   (absent on a plan without a 5-hour limit)
+#   .rate_limits.seven_day.{used_percentage,resets_at}   (subscribers only)
 #   .workspace.project_dir   (falls back to .cwd)
 #
 # Cache: ${XDG_CACHE_HOME:-~/.cache}/claude-tui-statusline/<session_id>.json
@@ -106,12 +106,9 @@ else
     ctx="Context ${empty_bar}   —"
 fi
 
-# -- 5H --
-if [ -n "$h5_at" ]; then
-    h5="$(seg '5H' "$h5_pct" "$(date -d "@$h5_at" +%H:%M)")"
-else
-    h5="5H ${empty_bar}   —"
-fi
+# -- 5H (hidden when there is no such limit) --
+h5=''
+[ -n "$h5_at" ] && h5="$(seg '5H' "$h5_pct" "$(date -d "@$h5_at" +%H:%M)")"
 
 # -- Weekly --
 if [ -n "$wk_at" ]; then
@@ -173,7 +170,7 @@ fi
 # -- Clock --
 now="$(date '+%Y/%m/%d %H:%M')"
 
-left="${proj_seg}  ${head}  ${ctx}  ${h5}  ${wk}"
+left="${proj_seg}  ${head}  ${ctx}${h5:+  ${h5}}  ${wk}"
 
 # Terminal width: COLUMNS > stty > tput > parent-chain tty > default 200.
 # Suppress the whole group's stderr so a missing controlling tty stays silent.
@@ -200,14 +197,10 @@ if [ -z "$cols" ]; then
 fi
 [ -z "$cols" ] && cols=200
 
-# Visible character count excludes ANSI escapes.
-# Ambiguous-width chars (U+2588 █, U+2591 ░, U+2192 →) may render as 2 columns on
-# some terminals (East-Asian ambiguous = wide). Count them and compensate.
-left_visible="$(printf '%s' "$left" | sed $'s/\033\\[[0-9;]*m//g')"
-left_chars="$(printf '%s' "$left_visible" | wc -m)"
-amb_extra="$(printf '%s' "$left_visible" | grep -oE '→|🏠' | wc -l)"
-# Reserve a small margin for any TUI chrome at the right edge.
-safety=2
-pad=$(( cols - left_chars - ${#now} - amb_extra - safety ))
+# Display columns without ANSI escapes; wc -L counts 🏠 and CJK as 2 and → as 1, as Claude Code does.
+left_width="$(printf '%s' "$left" | sed $'s/\033\\[[0-9;]*m//g' | wc -L)"
+# Claude Code keeps 2 columns free on each side and cuts a longer line, which would eat the clock.
+margin=4
+pad=$(( cols - left_width - ${#now} - margin ))
 (( pad < 2 )) && pad=2
 printf '%s%*s%s\n' "$left" "$pad" "" "$now"
